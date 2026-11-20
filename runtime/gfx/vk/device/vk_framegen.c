@@ -1,4 +1,4 @@
-// Frame generation (MKW_FRAMEGEN=off|auto|2|3|4|120, off by default: the console does not do it): frames made between
+// Frame generation (MKW_FRAMEGEN=off|auto|players|2|3|4|120, off by default: the console does not do it): frames made between
 // the game's, from its last two, so a game at 30 fps is shown at 60 (2x) and one at 60 at 120 on a fast display.
 // MKW hands out no motion vectors, so the motion comes from the pictures (optical flow), on the present thread and the
 // GPU only: nothing on the game thread or the replay thread (docs/project/roadmap.md).
@@ -353,7 +353,7 @@ static int fits(int m) {
 static int vrr(void) { return cfg_bool("MKW_VRR"); }
 
 static int mult_now(void) {
-    const char *v = cfg_value("MKW_FRAMEGEN");
+    const char *v = framegen_setting();
     if (!strcmp(v, "off") || turbo_speed() > 1 || ov_movie_playing()) return 0;
     int m;
     if (!strcmp(v, "120")) {
@@ -392,11 +392,11 @@ static int mult_now(void) {
     return m < 1 ? 1 : m;
 }
 
-int vk_fg_wanted(void) { return strcmp(cfg_value("MKW_FRAMEGEN"), "off") != 0; }
+int vk_fg_wanted(void) { return strcmp(framegen_setting(), "off") != 0; }
 
 // The menu's note: the selected factor does not split this screen's refreshes evenly at the game's rate now.
 int vk_fg_uneven(void) {
-    const char *v = cfg_value("MKW_FRAMEGEN");
+    const char *v = framegen_setting();
     if (!strcmp(v, "off") || !strcmp(v, "auto") || vrr() || !F.frames) return 0;
     int m = mult_now();
     return m >= 2 && !fits(m);

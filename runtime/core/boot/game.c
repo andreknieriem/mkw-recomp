@@ -95,6 +95,27 @@ static void frame_trace(uint64_t obj, uint64_t t0) {
     prev = now;
 }
 
+// MKW_FPS=players, MKW_FRAMEGEN=players: entry n-1 of MKW_FPS_PLAYERS / MKW_FRAMEGEN_PLAYERS for n views (the players
+// the race draws, vk_exec_views; 1 before any), e.g. 30,30,15,15: 30 fps alone and two, 15 with three or four
+static const char *by_players(const char *list_key, char *buf, size_t size) {
+    int n = vk_exec_views();
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
+    snprintf(buf, size, "%s", cfg_value(list_key));
+    char *tok = buf, *comma;
+    for (int i = 1; i < n && (comma = strchr(tok, ',')); i++) tok = comma + 1;
+    if ((comma = strchr(tok, ','))) *comma = 0;
+    while (*tok == ' ') tok++;
+    for (char *e = tok + strlen(tok); e > tok && e[-1] == ' ';) *--e = 0;
+    return tok;
+}
+
+const char *framegen_setting(void) {
+    static __thread char buf[64];
+    const char *v = cfg_value("MKW_FRAMEGEN");
+    return strcmp(v, "players") ? v : by_players("MKW_FRAMEGEN_PLAYERS", buf, sizeof buf);
+}
+
 static int fixed_interval(const char *fps) {
     static const struct { const char *name; int iv; } t[] = {{"60", 1}, {"30", 2}, {"20", 3}, {"15", 4}};
     for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++)
@@ -132,7 +153,7 @@ static int auto_interval(uint64_t obj) {
 // which would change from one frame to the next.
 static int auto_want(uint64_t obj) {
     int iv = auto_interval(obj);
-    if (strcmp(cfg_value("MKW_FRAMEGEN"), "off")) return iv;
+    if (strcmp(framegen_setting(), "off")) return iv;
     return iv > OUT_OF_RACE_MAX && race_scene_on() ? iv : 0;
 }
 
@@ -142,6 +163,14 @@ static void host_frame_update(Cpu *c) {
     static int saved = -1;
     uint32_t *fixed = (uint32_t *)(uintptr_t)(c->x[0] + FRAME_FIXED);
     const char *fps = cfg_value("MKW_FPS");
+    char fps_buf[64];
+    if (!strcmp(fps, "players")) {
+        fps = by_players("MKW_FPS_PLAYERS", fps_buf, sizeof fps_buf);
+        static int was_views = -1;
+        if (vk_exec_views() != was_views)
+            was_views = vk_exec_views(), rt_log("game: %d views: MKW_FPS %s, frame generation %s (players)", was_views,
+                                               fps, framegen_setting());
+    }
     // A full-screen movie (a cup opening) goes at the game's own choice, 60 or 30 as on the console, whatever MKW_FPS
     // says: at 15 it played at 15 and its skip (core/hacks/skip.c, presses counted in 60 Hz ticks) never landed
     // (gp15a, vis2: "no end of the movie after 600 ticks"; Adrià 15/11/2026: "el vídeo no se salta y se ve laggeado")

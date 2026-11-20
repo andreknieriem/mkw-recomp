@@ -30,6 +30,9 @@
 #include "vk_reuse.h"
 #include "platform/platform.h"
 
+static int exec_views;   // the views the last frames drew (prepare_draw_ex's shadow map runs); 0 before any
+int vk_exec_views(void) { return __atomic_load_n(&exec_views, __ATOMIC_RELAXED); }
+
 #define ONESHOT_WAIT_MS 30000u   // prepare_draw: how long a one-shot draw waits for its pipeline before it is skipped
 
 void warn_once(int key, const char *fmt, ...) {
@@ -559,6 +562,16 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
             // row with 1 or 2 runs; frames without any leave it as it is.
             if (sh_runs >= auto_runs) sh_many = 1, sh_few = 0;
             else if (sh_runs > 0 && sh_many && ++sh_few >= 60) sh_many = 0;
+            // the number of views for MKW_FPS=players: one shadow map run per player's view; a count taken after
+            // 20 frames in a row with it (frames without a run, a camera cut, leave it)
+            static int cand, cand_n;
+            if (sh_runs > 0) {
+                cand_n = sh_runs == cand ? cand_n + 1 : 1, cand = sh_runs;
+                if (cand_n == 20 && cand != __atomic_load_n(&exec_views, __ATOMIC_RELAXED)) {
+                    rt_log("vk_exec: %d views (shadow map runs per frame)", cand);
+                    __atomic_store_n(&exec_views, cand, __ATOMIC_RELAXED);
+                }
+            }
             sh_hist[sh_runs < 9 ? sh_runs : 9]++;
             if (++sh_frames % 600 == 0) {
                 rt_log("vk_exec: shadow map runs per frame over 600 frames: 0:%llu 1:%llu 2:%llu 3:%llu 4:%llu 5:%llu 6:%llu "

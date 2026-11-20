@@ -351,6 +351,8 @@ void frame_rate_host(uint64_t patch_page);                 // game.c MKW_FPS: re
 void frame_rate_init(uint64_t patch_page);                 // and point the frame object's vtable slot at it
 void race_scene_host(uint64_t patch_page);                 // race_scene.c: register its host function (patches.c)
 void race_scene_init(uint64_t patch_page);                 // point the race nodes' start slots at it (after seqwatch)
+int vk_exec_views(void);                                   // vk_exec_draw.c: views (players) the race draws, 0 before any
+const char *framegen_setting(void);                        // game.c: MKW_FRAMEGEN, with players resolved
 int race_scene_on(void);                                   // the game is in a race (game.c: 20 and 15 fps only there)
 // ---- boot (boot.c, main.c)
 typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu, *profile_base; } RtConfig;

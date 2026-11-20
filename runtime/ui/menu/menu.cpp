@@ -45,6 +45,7 @@ void vk_queue_lock(void);
 void vk_queue_unlock(void);
 extern const char rt_port_version[];
 int rt_game_version(void);
+const char *framegen_setting(void);   // MKW_FRAMEGEN with "players" resolved to the entry for the views now
 }
 
 // ---- open state, any thread
@@ -431,7 +432,7 @@ static void perf_tick(uint64_t now, uint64_t frame, const MenuTarget *t) {
         if (g_perf_win_ns >= 500000000ull) {
             double s = 1e9 / (double)g_perf_win_ns;
             g_perf_game_fps = (float)(g_perf_game * s), g_perf_shown_fps = (float)(g_perf_frames * s);
-            if (strcmp(cfg_value("MKW_FRAMEGEN"), "off"))
+            if (strcmp(framegen_setting(), "off"))
                 snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS_FG), g_perf_game * s, g_perf_frames * s);
             else
                 snprintf(g_perf_text, sizeof g_perf_text, menu_text(UI_PERF_LINE_FPS), g_perf_frames * s);
@@ -541,7 +542,7 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         // (the frame-generation line's format is as wide as its widest text: "%.0f/%.0f fps" against "888/888 fps")
         static const UiTextId labels0[] = {UI_MENU_OV_GPU, UI_MENU_OV_VRAM, UI_MENU_OV_CPU, UI_MENU_OV_RAM,
                                            UI_PERF_LINE_FPS_FG};
-        bool fg = strcmp(cfg_value("MKW_FRAMEGEN"), "off") && g_perf_shown_fps > 0;
+        bool fg = strcmp(framegen_setting(), "off") && g_perf_shown_fps > 0;
         perf_column("##c0", c0, 1, labels0, fg ? 5 : 4);
         perf_column("##c1", c1, 3);
         perf_column("##c2", c2, 3);
