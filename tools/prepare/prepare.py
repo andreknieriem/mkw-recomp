@@ -43,21 +43,26 @@ import sys
 from pathlib import Path
 
 
-def _early_log() -> None:
-    """logs/setup.log opened before anything else runs, and every two minutes the Python stack of each thread written
-    to it: a setup that sat at 0 % CPU before writing a line left no log at all, so nothing said where it waited
-    (#251, Windows, 0.1.10). Rewritten at every setup; main() keeps writing to the same file."""
+STALL_S = 120
+
+
+def _early_log() -> bool:
+    """logs/setup.log opened before anything else runs, and after two minutes without an event the Python stack of
+    each thread written to it: a setup that sat at 0 % CPU before writing a line left no log at all, so nothing said
+    where it waited (#251, Windows, 0.1.10). Each event restarts the wait (machine.emit). Rewritten at every setup;
+    main() keeps writing to the same file. True when the log is open."""
     try:
         game = Path(sys.argv[sys.argv.index("--game") + 1]).absolute()  # as main()'s, so it keeps this file
         (game / "logs").mkdir(parents=True, exist_ok=True)
         sys.stderr = open(game / "logs/setup.log", "w", encoding="utf-8", buffering=1)  # noqa: SIM115
     except ValueError, IndexError, OSError:
-        return
+        return False
     print(f"setup: started, Python {sys.version.split()[0]}, {sys.executable}", file=sys.stderr)
-    faulthandler.dump_traceback_later(120, repeat=True, file=sys.stderr)
+    faulthandler.dump_traceback_later(STALL_S, repeat=True, file=sys.stderr)
+    return True
 
 
-_early_log()
+_LOGGED = _early_log()
 
 import argparse  # noqa: E402
 import hashlib  # noqa: E402
@@ -86,6 +91,7 @@ from machine import (
     default_cc,
     default_glslc,
     emit,
+    environment,
     hold_lock,
     mem_available_gb,
     mem_gb,
@@ -94,6 +100,7 @@ from machine import (
     run,
     shader_jobs,
 )
+import machine
 import nextsetup
 from beside import Beside
 from shaderstep import (  # noqa: F401  (spec_command: tests/launcher/test_setup.py)
@@ -104,6 +111,8 @@ from shaderstep import (  # noqa: F401  (spec_command: tests/launcher/test_setup
     shaders,
     shipped,
     spec_command,
+    tonemap,
+    tonemap_key,
     translator_key,
 )
 import update  # (ca_file)
@@ -111,6 +120,9 @@ import update  # (ca_file)
 PREP_VERSION = 1  # bump when a step's output changes meaning: every step runs again
 # (build.py put recomp/ on the path)
 from versions import Version
+
+if _LOGGED:
+    machine.STALL_S = STALL_S  # every event restarts the stack dump's wait (machine.emit)
 
 SHADER_DIRS = ("Effect", "Layout", "Lib")  # extract.py's SHADER_DIRS: with Shader/, the RomFS folders it reads
 STEPS = ("check", "exefs", "romfs", "generate", "compile", "shaders", "warm", "cleanup")
@@ -203,7 +215,7 @@ GENERATOR = [
     *sorted((ROOT / "recomp").glob("*.py")),
     *sorted((ROOT / "recomp").glob("patches-mkw*.txt")),
 ]  # each version's table
-COMPILER = [*GENERATOR, ROOT / "tools/build/build.py", Path(__file__).with_name("gamecode.py")]
+COMPILER = [*GENERATOR, ROOT / "tools/build/build.py", ROOT / "tools/prepare/gamecode.py"]
 
 
 def warm(game: Path, work: Path, runtime: Path | None = None, out: Path | None = None) -> None:
@@ -243,11 +255,7 @@ def clear_work(work: Path) -> None:
 
 
 def load_state(game: Path) -> dict:
-    p = game / "setup-state.json"
-    try:
-        s = json.loads(p.read_text())
-    except OSError, ValueError:
-        return {"done": {}}
+    s = nextsetup.read_state(game / nextsetup.STATE)
     return s if s.get("version") == PREP_VERSION else {"done": {}}
 
 
@@ -369,6 +377,7 @@ def main() -> None:
         f"generate jobs, {sys.platform}",
         file=sys.stderr,
     )
+    print(f"env: {environment(game)}", file=sys.stderr)
     t_all, step, t_step = time.monotonic(), "check", time.monotonic()
     glslc = args.glslc or default_glslc(game)
     work = game / "setup-work"
@@ -396,6 +405,9 @@ def main() -> None:
             # translator skipped it and left the new libraries to the first start)
             "warm": f"{build.game_id()} {version.name} {translator_key()} pairs{PAIRS_VERSION} pack{PACK_VERSION}",
         }
+        # not a step of its own (the start screen shows STEPS): renodx.py's programs, done before warm under their own
+        # key, so a change to renodx.py does not redo the shaders step for everyone
+        keys["tonemap"] = tonemap_key(keys["shaders"])
         migrate_keys(state, keys, {
             "romfs": f"{args.romfs} {romfs_src}",
             "generate": f"{build.game_id()} {exefs_src} {version.name} {code_key(GENERATOR)}",
@@ -453,6 +465,9 @@ def main() -> None:
             # swap run spent 106 s in it at the player's first start (18/11/2026)
             if args.next and step == "cleanup":
                 continue
+            if step == "warm" and state["done"].get("tonemap") != keys["tonemap"] and tonemap(game, dest, glslc):
+                state["done"]["tonemap"] = keys["tonemap"]
+                save_state(dest, state)
             # The start screen sets up again when its version differs (launcher.cpp): an update by hand (a new
             # AppImage or zip over the old) kept the old steps (#50: 0.1.8 played with 0.1.7's shaders). Kept once the
             # game is built, before the optional warm-up: a warm-up that keeps failing (#50's hang) must not repeat
@@ -553,4 +568,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")  # the launcher reads its event pipe as UTF-8
     main()

@@ -4,6 +4,237 @@ Each version's section is that release's notes: `tools/build/notes.py` puts it i
 updating, known issues, reporting) for the GitHub release. A section has a summary paragraph, `### Changes` (each with
 its issue, #N), `### Tested` (what was run from the packages before publishing) and optionally `### Known issues`.
 
+## 0.1.18
+
+**A fix for the silent exit 0xC0000409 on Windows 11 right after the game starts (#751, #762, #702), and DLSS and
+FSR 3.1 libraries downloaded for you when you pick them.** Also: two players can swap controllers while the game runs
+and the startup screen opens with no controller plugged in, by @AngeloAscheri; HD haptics on a DualSense and other
+pads through RenHDrum (Windows, off by default) and many setup, mod and launcher fixes, by @louisdibiasi; the Italian
+texts that were missing, by @v4l3r10; LAN play over Hamachi and Radmin VPN. **If your game gets slower the longer you
+play (#481), please help us measure it:** play a long session with `tex_pressure = 1` and `vram_log = 1800` in
+`mkw.ini` and post your `logs/mkw.log` in #481. Thanks to @AngeloAscheri, @louisdibiasi and @v4l3r10.
+
+### Changes
+
+- **#796 by @AngeloAscheri: the Controls tab swaps two players' controllers while the game runs.**
+- **#801 by @AngeloAscheri: a window that cannot open says so, and the start screen opens with no controller
+  plugged in.**
+- **#752 by @AngeloAscheri: a colour texture in a shadow slot is sampled through a depth twin**, a validation error
+  in free roam.
+- **#760 by @AngeloAscheri: the GPU's write-backs to the game's memory run on 4 threads** by default on CPUs with 6
+  cores or more (#641).
+- **#781 by @AngeloAscheri: the memory mirror's copy list is swapped under its lock**, not read while other threads
+  add to it.
+- **#782 by @AngeloAscheri: `MKW_UDMABUF`, zero-copy memory pools on Linux** (the GPU uses the game's own pages, as
+  on the console). Off by default.
+- **#791 by @AngeloAscheri: `MKW_PASS_HAZARDS`**, no full barrier before a render pass that does not depend on what
+  came before it. Off by default.
+- **#754 by @AngeloAscheri: the roadmap's validation item** now lists three and four player split screen, a time
+  trial and free roam as checked.
+- **#803 by @louisdibiasi: HD haptics through RenHDrum (`MKW_RENHDRUM`, Windows, off by default):** with
+  `renhdrum = 1` in `[input]`, player 1's DualSense, Pro Controller, Xbox One S or Steam Controller plays the game's
+  own two-band vibration instead of two motor strengths. Turning it on downloads `renhdrum.dll` from its official
+  release.
+- **#800 by @louisdibiasi: `logs/setup.log` says whether the setup runs under Wine**, on which drive and with how much
+  free space.
+- **#771 by @louisdibiasi: rar and 7z mods unpack with Windows' own tar** when GNU tar is on the PATH.
+- **#767 by @louisdibiasi: GameBanana messages reach the start screen in UTF-8.**
+- **#768 by @louisdibiasi: the mod merge's messages reach the start screen in UTF-8.**
+- **#769 by @louisdibiasi: the update's messages reach the start screen in UTF-8.**
+- **#770 by @louisdibiasi: Add to Steam's result reaches the start screen in UTF-8.**
+- **#765 by @louisdibiasi: an invalid `MKW_SPARSE_MIB` keeps the GPU's default cap** instead of lifting it.
+- **#766 by @louisdibiasi: an invalid `MKW_GPU_MEM_LIMIT` or `MKW_VRAM_MARGIN` keeps the default caps.**
+- **#764 by @louisdibiasi: a GPU device loss with every breadcrumb finished names the newest sparse bind** in the log.
+- **#756 by @louisdibiasi: `off`, `false` and `no` count as false** for every yes/no setting.
+- **#758 by @louisdibiasi: the issue bot reads gh's output as UTF-8**, so a dry run works on Windows.
+- **#797 by @louisdibiasi: a prerelease or named release tag no longer stops the issue bot.**
+- **#798 by @louisdibiasi: the issue bot reads `signatures.toml` and `topics.toml` as UTF-8.**
+- **#772 by @louisdibiasi: the mod archive test with a lone surrogate argument** runs where argv can carry one.
+- **#799 by @louisdibiasi: a test of what the issue bot does to a new issue**, against a stand-in for gh.
+- **#792 by @v4l3r10: Italian texts for the 19 entries left empty.**
+- **#811 by @dependabot: `setup-uv` 10.4.0 in the release workflow.**
+- **#812 by @dependabot: ruff 0.17.6 for the checks.**
+- **The silent exit 0xC0000409 on Windows 11 (#751, #762, #702):** when a game thread ended, Windows' own `longjmp`
+  failed its check (fast fail 0xD) and the process closed right after "fs mount save". The game now jumps with its
+  own, restoring the registers and the CET shadow stack as Linux does.
+- **DLSS and FSR 3.1 download themselves:** on Windows, picking DLSS, FSR 3.1 or their frame generation in the
+  launcher or the F1 menu downloads the libraries from NVIDIA's and AMD's official releases (checked against their
+  sha256), and the row shows the progress. `licenses/` names each downloaded library, with NVIDIA DLSS's attribution.
+- **The issue bot recognises the access violations of #404 and #502** and links their wiki sections.
+- **A RomFS more than 1% short of its version is refused as incomplete (#784)**, instead of crashing in a race.
+- **LAN play takes Hamachi's and Radmin VPN's addresses (#807).**
+- **The setup builds the shader compiler's spec when `/tmp` is noexec (#810)**, and an empty capture says why.
+- **A recording buffer the system cannot give says it is out of memory (#749, #773).**
+- **Steam Deck: `gpu_clocks` is a known `mkw.ini` key, and the log shows the GPU's power caps (#753).**
+- **The log says that 1.0.0 keeps its 3D at 1440 lines when a higher resolution is picked (#777).**
+- **`MKW_TEX_PRESSURE` (`tex_pressure = 1`, off by default) evicts idle textures when video memory runs low (#481,
+  #747)**, and `vram_log` now shows the memory per type: the measurement asked for above.
+
+### Tested
+
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage (game 1.0.0) ran every step (generate, compile, shaders, warm-up) and ended
+  OK.
+- The whole setup from the Windows zip (Windows PC, game 1.0.0) ran every step and ended OK.
+
+## 0.1.17
+
+**DLSS and FSR 3.1 upscaling, frame generation and NVIDIA Reflex, by @FIocker (#462).** All of it is off by default
+(the console's behaviour), so a normal install plays as before; turn it on in Graphics > Resolution in the F1 menu or
+in `mkw.ini` `[display]`. **With it on, it needs testing on your GPU:** the author tried time trials on an RTX 5080
+only, so please report what you see (ghosting, a wrong kart, flicker, stutter, a crash) with your `logs/mkw.log`.
+Also: a shadow-map skip for 3-4 player split screen and Steam Deck clocks by @andreknieriem, a fix for the vertex
+explosions on a dedicated GPU (suspected, not confirmed) by @AngeloAscheri, a shader prewarm that stops when RAM runs
+low, and a long list of setup, mod and launcher fixes from outside contributors. Thanks to @FIocker, @andreknieriem,
+@AngeloAscheri, @louisdibiasi, @anarqz and @devadobe11-pixel.
+
+### Changes
+
+- **#462 by @FIocker: DLSS and FSR 3.1 upscaling, DLSS and FSR 3.1 frame generation, NVIDIA Reflex. Off by default;
+  needs testing when on.** The 3D scene renders at a share of the screen's lines (`MKW_TEMPORAL_QUALITY`) with a
+  Halton jitter and motion vectors from the game's own camera, and DLSS (through the driver's NGX) or FSR 3.1 (AMD's
+  FidelityFX DLLs) takes the place of the game's upscale pass (or DLAA over the SMAA blend). Frame generation
+  (`MKW_FRAMEGEN`, `MKW_FG_ENGINE=flow|dlss|fsr3`) shows the made frames without the HUD and lays the real HUD back.
+  Reflex is `MKW_REFLEX=off|on|boost`. Menu rows in all 20 languages. The scene is recorded in order while the
+  upscaler is on.
+- **#644 by @andreknieriem: `MKW_SHADOW_DRAWS`**, the shadow map left out in 3-4 player split screen (auto).
+- **#645 by @andreknieriem: `MKW_GPU_CLOCKS=auto`** holds the standard pstate on the Steam Deck.
+- **#692 by @AngeloAscheri: `MKW_FPS=auto`** tries the next faster interval below 30 fps, so a CPU clocked down by
+  idle no longer pins the game there.
+- **#735 by @AngeloAscheri: the mirror's write-back is merged on the GPU, not copied whole**, for pools without a
+  shadow (the Windows default). Suspected cause of the vertex explosions and stretched triangles in #731, #679, #694
+  and #646; not confirmed, so please report if they remain.
+- **#740 by @AngeloAscheri: a GPU texture smaller than a page goes back to its storage** when only a neighbour on the
+  page was written.
+- **#710 by @AngeloAscheri: captures taken late in a session replay** (`MapVirtual` of a freed pool unmaps).
+- **#713 by @AngeloAscheri: `lift_game_diff.py`** checks every instruction shape in the game's code against Unicorn.
+- **#742 by @devadobe11-pixel: `pad_p2`** routes the first controller to player 2, for keyboard plus controller
+  local play (#160, #106, #23).
+- **#743 by @anarqz: plugin API 4**, a pad filter, the menu, the shown picture, focus and quit.
+- **#738 by @anarqz: the setup compiles under Wine and Proton**, where zig cannot use its cache.
+- **#739 by @anarqz: no SDL x11 video driver for the Windows build under Proton.**
+- **#715 by @louisdibiasi: the setup names the real zig cache folder.**
+- **#716 by @louisdibiasi: a test drops unconfirmed prewarm versions.**
+- **#717 by @louisdibiasi: mod archives that hold links are refused.**
+- **#719 by @louisdibiasi: a damaged exefs patch is reported** instead of crashing the import.
+- **#720 by @louisdibiasi: a cut mod archive no longer stops the merge.**
+- **#721 by @louisdibiasi: truncated NUP tables are reported.**
+- **#724 by @louisdibiasi: unexpected Steam shortcut structures are refused.**
+- **#725 by @louisdibiasi: crashes during launcher shutdown are reported.**
+- **#726 by @louisdibiasi: the setup falls back on an incomplete compiler probe.**
+- **#727 by @louisdibiasi: mod preview images are written atomically.**
+- **#728 by @louisdibiasi: the connection race timeout holds.**
+- **#729 by @louisdibiasi: the pre-commit checks read UTF-8 files on any code page.**
+- **The shader prewarm stops when free RAM runs low (#733):** on an Intel Arc each prewarmed shader library takes
+  about 1 MB, 13 684 of them reached 26 GB and the system killed the game; the rest is now built as the game draws.
+- **"memory: commit … failed" says what to do (#467, #745, #711):** on Windows without a page file the game could not
+  commit memory and closed; the message now says to turn the page file on, and the wiki has the steps.
+- **Breadcrumbs for the silent exit 0xC0000409 on Windows 11 (#751, #702, #698, #546, #405, #356, #59):** the log
+  now says the hardware stack protection state and when a game thread exits, to find the cause in the next logs.
+
+### Tested
+
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage through its `setup/` link (12 threads, game 1.0.0) in about 12 minutes; its
+  warm-up built all 13 630 shader libraries and compute pipelines (761 compute) with none failed.
+- The whole setup from the Windows zip (Windows PC, game 1.0.0) in about 19 minutes.
+
+## 0.1.16
+
+A package for CPUs without AVX2, a Keyboard and mouse switch and a LAN network row in the settings, less memory in a
+race on Linux and faster split-screen frames, and a long list of launcher, setup and mod fixes from outside
+contributors. New: RenoDX tone mapping for HDR by @Kendoismebutmaybenot, plugin API 2 and 3 and layered base game plus
+updates in `.nup` by @anarqz, blurred NSFW mods on GameBanana by @SavageCore. Thanks to @louisdibiasi, @anarqz,
+@SavageCore, @AngeloAscheri, @mjungnickel18 and @Kendoismebutmaybenot.
+
+### Changes
+
+- **#704 by @anarqz: the `.nup` reader takes the base game and its updates layered**, as Eglantine packs them: the
+  RomFS is read from the oldest title to the newest and the ExeFS comes whole from the newest; DLC stays out.
+- **#659 by @anarqz: plugin API 2.** A mod gets an options page, its settings per player, in-game settings tabs and
+  an `on_exit` hook.
+- **#660 by @anarqz: plugin API 3.** A plugin fills the images the game uses as native image handles.
+- **#580 by @Kendoismebutmaybenot: HDR with RenoDX PsychoV35 tone mapping**, plus peak and paper white settings. The
+  game's HDR curve stopped at 1.5x paper white (723 nits on a 1200-nit display, measured); the highlights now roll off
+  to the display's peak with the grade untouched.
+- **#686 by @SavageCore: GameBanana mods rated NSFW are blurred** unless "NSFW mods" is Show.
+- **#683 by @SavageCore: a blackholed IPv6 route no longer stalls the GameBanana requests.**
+- **#651 by @SavageCore: the start screen rescans gamepads on hotplug** in the settings.
+- **#677 by @AngeloAscheri: a pool whose host memory import fails gets a shadow copy**, not a zero buffer (#438,
+  #628).
+- **#662 by @mjungnickel18: `MKW_WB_PAR`**, an opt-in setting that writes back a fence's GPU-written ranges on several
+  threads (3-player race on an RTX 3090: -2.0 ms a frame, measured by the author).
+- **#652 by @louisdibiasi: the setup validates its saved state** before promoting a staged update.
+- **#653 by @louisdibiasi: save backup results are reported in UTF-8**, and **#672 by @louisdibiasi:** unreadable save
+  folders are reported as backup failures.
+- **#654 by @louisdibiasi: game logs stay apart after a launcher restart.**
+- **#666 by @louisdibiasi: both AppImages are restored when Undo fails.**
+- **#667 by @louisdibiasi: "Check now" works with automatic updates off.**
+- **#668 by @louisdibiasi: the setup emits its events to the launcher in UTF-8.**
+- **#669 by @louisdibiasi: crashes in Unicode installation folders are detected.**
+- **#673 by @louisdibiasi: mod merges are rebuilt when the linked RomFS changes**, and **#674 by @louisdibiasi:**
+  "Original" is only offered for conflicts with an original file.
+- **#675 by @louisdibiasi: adding Steam shortcuts reports a partial success**, and **#676 by @louisdibiasi:** the
+  selected player stays after a failed removal.
+- **#688 by @louisdibiasi: a GPU hang the player closed the window on is no longer a clean end** (#382, #206).
+- **#689 by @louisdibiasi: the setup says what a zig cache failure means** (#406).
+- **#690 by @louisdibiasi: a test that a failed or timed-out prewarm does not fail the setup** (#404, #546).
+- **A package for CPUs without AVX2 (#82, #262):** `mkw-windows-x64-noavx2.zip` runs on SSE4.2 and its setup builds
+  the game code for x86-64-v2; the AVX2 box in the README points to it.
+- **Keyboard and mouse row (#663):** off, the game ignores them and the cursor stays free.
+- **LAN network row (#707):** picks the interface LAN play uses (`MKW_LAN_IP`).
+- **RecompLauncher (#706):** `recomplauncher.json` sits at the top of the Windows zip.
+- **Less memory in a race on Linux:** textures only the runtime reads leave RAM for a file (`MKW_MEM_SPILL`, peak
+  4 637 -> 4 241 MiB in a time trial, frames no worse), and the integer shader variants keep only their words (C heap
+  820 -> 640 MiB). `MKW_MEM_SPILL=0` turns the first off.
+- **Faster split-screen frames (#610):** the chunks of one submission merge each GPU-written range back once
+  (diagnosed by @AngeloAscheri: 775 -> 1175 MiB compared per 60 frames).
+- **Descriptor set writes on the recorder thread (#643 by @andreknieriem, who reported it):** 4 players, -2 to -3 ms a
+  frame in an in-run A/B.
+- **`logs/launcher.log` (#634):** the start screen has its own log and crash handler, so a start screen that stops
+  before its window shows leaves something on disk.
+- **The launcher window opens within the display's usable area (#633):** on a 4K TV at 300 % it was cut at the
+  screen's edges.
+- **A frame of a race dumps whole (#630 by @Gag21, who reported it):** `MKW_DUMP_INFLIGHT_MIB` and
+  `MKW_DUMP_PNG_MIB` lift the dump caps.
+- **`MKW_LOGIC_HZ`:** groundwork for a game logic rate other than 60 Hz; off, with no menu row, and the time trial
+  stays at 60 Hz whatever it says.
+
+### Tested
+
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage through its `setup/` link, as the start screen runs it (12 threads, game
+  1.0.0), in about 9 minutes; its warm-up built all 13 630 shader libraries and compute pipelines (761 compute) with
+  none failed.
+- The whole setup from the Windows zip (6-thread Windows PC, game 1.0.0) in about 19 minutes.
+
+## 0.1.15
+
+A fix for the Linux AppImage: 0.1.14's setup stopped at `check` for every player, new setups and updates alike.
+
+### Changes
+
+- **The setup from the Linux AppImage stopped at `check` (#632).** 0.1.14 compares the files of the setup's keys
+  with the package's list, and the AppImage reaches its tools through `setup/`, a link to its mount, while the list's
+  folder was the mount's real path: `ValueError: ... is not in the subpath of ...` on every setup. Both are compared
+  resolved now, with a test that runs through the link. Our release check ran the setup through the mount's path and
+  missed it; it now runs it through the link, as the start screen does. Windows was not affected.
+- **`logs/setup.log` no longer fills with thread stacks** in a healthy setup: the watchdog for a stopped setup
+  (#251, #506) now writes them only after two minutes without an event, not every two minutes from the start (a
+  12-minute setup carried ~1 000 lines of them, which read like an error).
+
+### Tested
+
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage through its `setup/` link, as the start screen runs it (12 threads, game
+  1.0.0), in about 10 minutes; its warm-up built all 13 630 shader libraries and compute pipelines with none failed.
+- The whole setup from the Windows zip (the 6-thread Windows PC, game 1.0.0); its warm-up built the same 13 630 with
+  none failed.
+
 ## 0.1.14
 
 Races at 60 fps on AMD cards under Linux (42.6 to 16.9 ms a frame on an RX 6700 XT), trees and bushes that no longer
@@ -271,7 +502,13 @@ generation target by @Hampter588, and the README in German by @andreknieriem. Th
 
 ### Tested
 
-TODO
+From the packages Actions built for this tag, before publishing:
+
+- The whole setup from the Linux AppImage (12 threads, game 1.0.0) in about 12 minutes; its warm-up built all 13 630
+  shader libraries and compute pipelines (761 compute) with none failed.
+- The whole setup from the Windows zip (the 6-thread Windows PC, game 1.0.0) in about 15 minutes; its warm-up built
+  the same 13 630 with none failed.
+- #596's autosave on a GTX 1050 Ti (45 s of race): its 4 saves came in the menus and the load, none in the race.
 
 
 ## 0.1.13

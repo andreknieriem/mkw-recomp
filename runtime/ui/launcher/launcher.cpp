@@ -55,6 +55,7 @@
 #include "ui/launcher/launcher_update.h"
 #include "ui/launcher/mods.h"
 #include "ui/launcher/mods_browse.h"
+#include "ui/launcher/mod_page.h"
 #include "ui/menu/menu_look.h"
 #include "ui/menu/option_rows.h"
 #include "ui/menu/settings_tabs.h"
@@ -92,6 +93,7 @@ static struct {
     int gb_open;                    // a 1-Click link: the Mods page's GameBanana tab first (launcher_gb_install)
     int save_pending;
     // test hook
+    char no_window[512];            // why open_window failed, for the player
     long shot_at;
     Page shot_page;
     int shot_tab;
@@ -714,14 +716,21 @@ static void steam_art_draw(void) {
 
 // Add to Steam's result in words ("" while it has none): added, added with Steam to restart, or why it failed.
 static void steam_note(const ToolState &job, char *note, size_t cap, bool *failed) {
-    int users = 0, running = 0;
+    int users = 0, running = 0, skipped = 0;
     *failed = job.job == JOB_STEAM && job.phase == TOOL_FAILED;
     note[0] = 0;
-    if (job.job == JOB_STEAM && job.phase == TOOL_DONE && sscanf(job.line, "%d %d", &users, &running) == 2)
-        snprintf(note, cap, "%s", menu_text(running ? UI_TOOLS_STEAM_RESTART : UI_TOOLS_STEAM_DONE));
-    else if (*failed)
+    if (job.job == JOB_STEAM && job.phase == TOOL_DONE && sscanf(job.line, "%d %d %d", &users, &running, &skipped) >= 2) {
+        if (skipped) {
+            *failed = true;
+            snprintf(note, cap, menu_text(running ? UI_TOOLS_STEAM_PARTIAL_RESTART : UI_TOOLS_STEAM_PARTIAL),
+                     users, users + skipped);
+        } else {
+            snprintf(note, cap, "%s", menu_text(running ? UI_TOOLS_STEAM_RESTART : UI_TOOLS_STEAM_DONE));
+        }
+    } else if (*failed) {
         snprintf(note, cap, menu_text(UI_TOOLS_FAILED),
                  !strncmp(job.line, "nosteam", 7) ? menu_text(UI_TOOLS_STEAM_NONE) : job.line);
+    }
 }
 
 // The card's Add to Steam was pressed this start: the card stays, with its result, until the start screen closes.
@@ -1529,7 +1538,33 @@ static bool confirm_modal(const char *id, char *subject, size_t cap, UiTextId as
     return done;
 }
 
+// A mod's options page (mod_page.cpp), in the Mods panel: the mod's title at the right of the heading, what its
+// plugin draws, Back to the list. MKW_LAUNCHER_MOD_PAGE=<mod> opens it once (tests, shots).
+static bool page_mod_options(float w, float h) {
+    static int test_opened = 0;
+    if (!test_opened) {
+        test_opened = 1;
+        if (const char *t = getenv("MKW_LAUNCHER_MOD_PAGE")) {
+            mods_refresh(L.exe_dir);
+            const char *title = t;
+            for (int i = 0; i < mods_count(); i++)
+                if (!strcmp(mods_at(i)->name, t)) title = mods_at(i)->title;
+            mod_page_open(t, title);
+        }
+    }
+    if (!mod_page_is_open()) return false;
+    float bottom = panel_begin("##mods", UI_LAUNCH_MODS, w, h, mod_page_title());
+    ImGui::BeginChild("##mod_page_body", ImVec2(0, -bottom), ImGuiChildFlags_NavFlattened);
+    mod_page_draw(L.scale);
+    ImGui::EndChild();
+    bool leave = panel_back_row() || (back_pressed() && !ImGui::IsAnyItemActive());
+    ImGui::End();
+    if (leave) mod_page_close();
+    return true;
+}
+
 static void page_mods(float w, float h) {
+    if (page_mod_options(w, h)) return;
     float bottom = panel_begin("##mods", UI_LAUNCH_MODS, w, h);
     ImGui::BeginChild("##mods_body", ImVec2(0, -bottom), ImGuiChildFlags_NavFlattened);
     bool ready = rt_game_present();
@@ -1609,8 +1644,17 @@ static void page_mods(float w, float h) {
         ImGui::PushID(i);   // same labels every row (checkbox title can repeat too): unique IDs per row
         bool on = m->enabled;
         if (ImGui::Checkbox(m->title, &on)) mods_toggle(m->name, on);
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(menu_text(UI_MOD_DELETE)).x -
-                        ImGui::GetStyle().FramePadding.x * 2);
+        // Options (a plugin's page: mod_page.cpp) and Delete at the right
+        const ImGuiStyle &rs = ImGui::GetStyle();
+        float del_w = ImGui::CalcTextSize(menu_text(UI_MOD_DELETE)).x + rs.FramePadding.x * 2;
+        float opt_w = m->has_plugin ? ImGui::CalcTextSize(menu_text(UI_MOD_OPTIONS)).x + rs.FramePadding.x * 2 +
+                                          rs.ItemSpacing.x
+                                    : 0;
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - del_w - opt_w);
+        if (m->has_plugin) {
+            if (ImGui::Button(menu_text(UI_MOD_OPTIONS))) mod_page_open(m->name, m->title);
+            ImGui::SameLine();
+        }
         bool can_delete = !delete_cooldown;
         if (!can_delete) ImGui::BeginDisabled();
         if (ImGui::Button(menu_text(UI_MOD_DELETE)))
@@ -1749,7 +1793,7 @@ static void page_mods(float w, float h) {
             ImGui::TextUnformatted(c->inner);
             ImGui::PopTextWrapPos();
             ImGui::Indent(16.0f);
-            for (int k = 0; k <= c->nmods; k++) {
+            for (int k = 0; k < c->nmods + c->has_original; k++) {
                 const char *name = k < c->nmods ? c->mods[k] : "vanilla";
                 if (k) ImGui::SameLine();
                 bool sel = !strcmp(c->winner, name);
@@ -1873,17 +1917,20 @@ static void page_tools(float w, float h) {
         tools_group(UI_TOOLS_UPDATES);
         UpdateState u = update_state();
         snprintf(text, sizeof text, menu_text(UI_TOOLS_VERSION), rt_port_version);
-        if (u.phase == UPDATE_OFFER || u.phase == UPDATE_FETCHING) snprintf(note, sizeof note, menu_text(UI_LAUNCH_UPDATE_TITLE), u.tag);
-        else snprintf(note, sizeof note, "%s", u.phase == UPDATE_CHECKING ? menu_text(UI_TOOLS_CHECKING) : "");
-        tools_row(text, note);
+        if (u.phase == UPDATE_FAILED) snprintf(note, sizeof note, menu_text(UI_TOOLS_FAILED), u.error);
+        else if (u.phase == UPDATE_CHECKING) snprintf(note, sizeof note, "%s", menu_text(UI_TOOLS_CHECKING));
+        else if (u.phase == UPDATE_CURRENT) snprintf(note, sizeof note, "%s", menu_text(UI_TOOLS_UPDATE_CURRENT));
+        else if (u.tag[0]) snprintf(note, sizeof note, menu_text(UI_LAUNCH_UPDATE_TITLE), u.tag);
+        else note[0] = 0;
+        tools_row(text, note, u.phase == UPDATE_FAILED);
         if (ImGui::Button(menu_text(UI_LAUNCH_WHATS_NEW), ImVec2(0, act_h))) {
             snprintf(note, sizeof note, "https://github.com/%s/releases", repo());
             SDL_OpenURL(note);
         }
         ImGui::SameLine();
         bool busy = u.phase == UPDATE_FETCHING || u.phase == UPDATE_READY || u.phase == UPDATE_PREPARING;
-        ImGui::BeginDisabled(u.phase == UPDATE_CHECKING || busy);
-        if (ImGui::Button(menu_text(UI_TOOLS_CHECK), ImVec2(0, act_h))) update_check_start(L.exe_dir);
+        ImGui::BeginDisabled(u.phase == UPDATE_CHECKING || u.phase == UPDATE_PREPARED || busy);
+        if (ImGui::Button(menu_text(UI_TOOLS_CHECK), ImVec2(0, act_h))) update_check_start(L.exe_dir, true);
         ImGui::EndDisabled();
         char kept[96];
         if (update_previous(L.exe_dir, kept, sizeof kept)) {
@@ -1943,12 +1990,22 @@ static bool open_window(void) {
     bool background = bg && *bg && strcmp(bg, "0");
     SDL_SetHint(SDL_HINT_APP_ID, background ? "mkw-recomp-run" : "mkw-recomp");
     if (background) SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
-    if (const char *drv = cfg_steam_video_driver()) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, drv);   // as the game's window (cfg.h)
+    const char *drv = cfg_steam_video_driver();   // as the game's window (cfg.h)
+    if (drv) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, drv);
     input_wheel_hint();
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        rt_log("launcher: SDL_Init failed: %s", SDL_GetError());
+    bool video = SDL_Init(SDL_INIT_VIDEO);
+    if (!video && drv) {   // the driver asked for Steam's sake: without it
+        rt_log("launcher: SDL's %s driver does not start (%s): SDL's own choice", drv, SDL_GetError());
+        SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+        video = SDL_Init(SDL_INIT_VIDEO);
+    }
+    if (!video) {
+        cfg_video_failed(SDL_GetError(), L.no_window, sizeof L.no_window);
+        rt_log("launcher: SDL video init failed: %s", SDL_GetError());
         return false;
     }
+    // Apart from the video: without controllers the start screen still opens, for the mouse and the keyboard
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) rt_log("launcher: SDL gamepad init failed: %s", SDL_GetError());
     float ds = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (!(ds > 0)) ds = 1;
     // A window: the game's MKW_FULLSCREEN is the game's; the start screen goes fullscreen by its own F11, and from
@@ -1956,16 +2013,27 @@ static bool open_window(void) {
     // Hidden until its first frame is drawn (launcher_run): shown at once, it is black while the first frame is made.
     SDL_WindowFlags f = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN |
                         (background ? SDL_WINDOW_NOT_FOCUSABLE : 0) | (cfg_steam_console() && !L.shot_at ? SDL_WINDOW_FULLSCREEN : 0);
-    L.win = SDL_CreateWindow("Mario Kart World", (int)(1280 * ds), (int)(720 * ds), f);
+    // 1280 x 720 at the display's scale, but never past its usable area (#633: a 4K TV at Windows' 300 % made it
+    // 3840 x 2160 plus the title bar, cut at the screen's edges): at most 90 % of it, still 16:9.
+    int w = (int)(1280 * ds), h = (int)(720 * ds);
+    SDL_Rect usable;
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 && usable.h > 0) {
+        float fit = SDL_min(0.9f * usable.w / w, 0.9f * usable.h / h);
+        if (fit < 1) w = (int)(w * fit), h = (int)(h * fit);
+    }
+    L.win = SDL_CreateWindow("Mario Kart World", w, h, f);
     if (L.win) app_icon_set(L.win);
     L.ren = L.win ? SDL_CreateRenderer(L.win, nullptr) : nullptr;
     if (!L.ren) {
+        snprintf(L.no_window, sizeof L.no_window, "The start screen's window cannot open (%.200s), and the game files are "
+                 "not set up or not where the setup left them", SDL_GetError());   // else the game starts (no_window)
         rt_log("launcher: no window: %s", SDL_GetError());
         return false;
     }
     SDL_SetRenderVSync(L.ren, 1);
     // under 960 x 540 the column and the pages' two panes no longer fit side by side
-    SDL_SetWindowMinimumSize(L.win, (int)(960 * ds), (int)(540 * ds));
+    // (never above the window it opened with: a minimum past the screen would push it out again)
+    SDL_SetWindowMinimumSize(L.win, SDL_min((int)(960 * ds), w), SDL_min((int)(540 * ds), h));
     return true;
 }
 
@@ -2020,14 +2088,17 @@ static int steam_console(void) { return cfg_steam_console(); }
 static int last_run_fatal(void) {
     char p[PLAT_PATH_MAX * 2];
     snprintf(p, sizeof p, "%s/logs/mkw.log", cfg_game_dir());
-    FILE *f = fopen(p, "rb");
+    PlatFile *f = plat_file_open(p);
     if (!f) return 0;
     static char tail[65536];
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f), from = n > (long)sizeof tail - 1 ? n - (long)sizeof tail + 1 : 0;
-    fseek(f, from, SEEK_SET);
-    size_t got = fread(tail, 1, sizeof tail - 1, f);
-    fclose(f);
+    PlatFileId id;
+    int64_t got = 0;
+    if (plat_file_id(f, &id)) {
+        uint64_t from = id.size > sizeof tail - 1 ? id.size - (sizeof tail - 1) : 0;
+        got = plat_file_pread(f, tail, sizeof tail - 1, from);
+    }
+    plat_file_close(f);
+    if (got <= 0) return 0;
     tail[got] = 0;
     return strstr(tail, "FATAL") != nullptr || strstr(tail, "fatal signal") != nullptr;
 }
@@ -2084,6 +2155,20 @@ static int console_start(int updated, int other) {
     return 1;
 }
 
+// No start screen. The game may still open its own window (it draws with Vulkan, not with SDL's renderer) when SDL's
+// video started and the game files are there; else the player is told here: the game would close with an error about
+// its files, or about the graphics card ("no usable Vulkan device"), neither the reason.
+static int no_window(void) {
+    if (SDL_WasInit(SDL_INIT_VIDEO) && rt_game_present() && !files_gone()) {
+        rt_log("launcher: no start screen: the game starts");
+        return LAUNCHER_PLAY;
+    }
+    fprintf(stderr, "mkw-recomp: %s\n", L.no_window);
+    SDL_Quit();   // its SIGTERM handler too: the box blocks, and a process stopped from outside must end
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mkw-recomp", L.no_window, nullptr);
+    return LAUNCHER_FAILED;
+}
+
 extern "C" int launcher_run(void) {
     L.result = -1;
     L.focus_main = 1;
@@ -2092,7 +2177,7 @@ extern "C" int launcher_run(void) {
     int updated = update_just_installed(L.exe_dir, L.updated, sizeof L.updated);
     int other = !updated && !L.shot_at && setup_from_other_version();
     if (console_start(updated, other)) return LAUNCHER_PLAY;
-    if (!open_window()) return LAUNCHER_PLAY;   // no start screen: the game itself says what is wrong
+    if (!open_window()) return no_window();
     L.picked_event = SDL_RegisterEvents(1);
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
@@ -2134,7 +2219,7 @@ extern "C" int launcher_run(void) {
         // update (asking for "copy" here would copy the whole RomFS over a linked one)
         setup_start(L.exe_dir, cfg_game_dir(), nullptr, -1);
     } else if (!L.shot_at || getenv("MKW_UPDATE_AS")) {
-        update_check_start(L.exe_dir);
+        update_check_start(L.exe_dir, false);
     }
     if (!L.shot_at || getenv("MKW_LAUNCHER_LASTRUN")) lastrun_start(L.exe_dir, cfg_game_dir());
     // MKW_LAUNCHER_FIND=1 (test): the search in a shot too, as at a plain start
@@ -2179,7 +2264,10 @@ extern "C" int launcher_run(void) {
                 continue;
             }
             if (e.type == SDL_EVENT_QUIT) L.result = LAUNCHER_QUIT;
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) pads_refresh();
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                pads_refresh();   // the main page's own list
+                input_hotplug();   // the settings' list (input.c) follows the same event, when it is running
+            }
             if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) input_wheel_map();
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11 && !e.key.repeat)
                 SDL_SetWindowFullscreen(L.win, !(SDL_GetWindowFlags(L.win) & SDL_WINDOW_FULLSCREEN));

@@ -448,6 +448,17 @@ msgctxt "UI_MENU_FPS_AUTO"
 msgid "Automatic"
 msgstr ""
 
+msgctxt "UI_MENU_LOGIC_HZ"
+msgid "Logic rate"
+msgstr ""
+
+msgctxt "UI_MENU_LOGIC_HZ_DESC"
+msgid ""
+"How many times a second the game updates karts, physics and timers. 60 is the console's rate; 120, "
+"144 or 240 make movement smoother on a high refresh rate screen but need a faster PC. Time trials "
+"and LAN games always run at 60."
+msgstr ""
+
 msgctxt "UI_MENU_FRAMEGEN"
 msgid "Frame generation"
 msgstr ""
@@ -483,6 +494,117 @@ msgctxt "UI_MENU_LOW_LATENCY_DESC"
 msgid ""
 "Starts each frame as late as your computer allows, so what you press reaches the screen sooner. "
 "Matters most at 20 or 15 fps and with Frame generation. Turn it off if the picture stutters."
+msgstr ""
+
+msgctxt "UI_MENU_FG_ENGINE"
+msgid "Frame generation by"
+msgstr ""
+
+msgctxt "UI_MENU_FG_ENGINE_DESC"
+msgid ""
+"Who makes the frames between the game's own. The port's own works everywhere. NVIDIA DLSS Frame "
+"Generation (RTX 40 and 50) and AMD FSR 3.1 use the scene's depth and motion and need DLSS or FSR 3.1 "
+"upscaling on."
+msgstr ""
+
+msgctxt "UI_MENU_REFLEX"
+msgid "NVIDIA Reflex"
+msgstr ""
+
+msgctxt "UI_MENU_REFLEX_DESC"
+msgid ""
+"Starts each frame as late as the GPU allows, so what you press reaches the screen sooner. Boost "
+"also keeps the GPU's clocks up. NVIDIA GPUs only."
+msgstr ""
+
+msgctxt "UI_MENU_REFLEX_BOOST"
+msgid "On + Boost"
+msgstr ""
+
+msgctxt "UI_MENU_TEMPORAL"
+msgid "AI upscaling"
+msgstr ""
+
+msgctxt "UI_MENU_NOT_AVAILABLE"
+msgid "Not available on this PC: the game's own picture stays."
+msgstr ""
+
+msgctxt "UI_MENU_LIB_FETCHING"
+msgid "Downloading %s from its official source: %d %%"
+msgstr ""
+
+msgctxt "UI_MENU_LIB_FAILED"
+msgid "Could not download %s (%s). Pick it again to try once more."
+msgstr ""
+
+msgctxt "UI_MENU_LIB_READY"
+msgid "%s downloaded: it works after a restart."
+msgstr ""
+
+msgctxt "UI_MENU_TEMPORAL_DESC"
+msgid ""
+"Renders the race at a lower resolution and rebuilds it from several frames: NVIDIA DLSS (RTX GPUs) or "
+"AMD FSR 3.1 (any GPU). Sharper and steadier edges than the game's own scaling; the HUD stays sharp."
+msgstr ""
+
+msgctxt "UI_MENU_TEMPORAL_QUALITY"
+msgid "Upscaling quality"
+msgstr ""
+
+msgctxt "UI_MENU_TEMPORAL_QUALITY_DESC"
+msgid ""
+"The share of the screen's resolution the race renders at: Native (DLAA) 100 %, Quality 67 %, Balanced "
+"58 %, Performance 50 %, Ultra performance 33 %. Applies at the next start."
+msgstr ""
+
+msgctxt "UI_MENU_TQ_NATIVE"
+msgid "Native (DLAA)"
+msgstr ""
+
+msgctxt "UI_MENU_TQ_QUALITY"
+msgid "Quality"
+msgstr ""
+
+msgctxt "UI_MENU_TQ_BALANCED"
+msgid "Balanced"
+msgstr ""
+
+msgctxt "UI_MENU_TQ_PERFORMANCE"
+msgid "Performance"
+msgstr ""
+
+msgctxt "UI_MENU_TQ_ULTRA"
+msgid "Ultra performance"
+msgstr ""
+
+msgctxt "UI_MENU_DLSS_PRESET"
+msgid "DLSS model"
+msgstr ""
+
+msgctxt "UI_MENU_DLSS_PRESET_DESC"
+msgid "NVIDIA's model DLSS uses: the default of the DLSS version next to the game, or presets J, K, L, M."
+msgstr ""
+
+msgctxt "UI_MENU_DLSS_PRESET_DEFAULT"
+msgid "Default"
+msgstr ""
+
+msgctxt "UI_MENU_CAS"
+msgid "CAS sharpening"
+msgstr ""
+
+msgctxt "UI_MENU_CAS_DESC"
+msgid ""
+"AMD's contrast adaptive sharpening of the race after DLSS or FSR 3.1, before the HUD is drawn. Needs AI "
+"upscaling on."
+msgstr ""
+
+msgctxt "UI_MENU_CAS_SHARPNESS"
+msgid "CAS strength"
+msgstr ""
+
+msgctxt "UI_MENU_CAS_SHARPNESS_DESC"
+msgid "How strongly CAS sharpens: 0 is the lightest touch, 100 the strongest."
 msgstr ""
 
 msgctxt "UI_MENU_GRAPHICS"
@@ -534,6 +656,59 @@ msgid ""
 "Automatic shows the game's own HDR picture when the display is in HDR (on Windows, Settings > "
 "Display > Use HDR), as the console does; its brightness follows the system's HDR settings. Off "
 "always shows the standard picture. Applies at once."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_TONEMAP"
+msgid "HDR tone mapper"
+msgstr ""
+
+msgctxt "UI_MENU_HDR_TONEMAP_DESC"
+msgid ""
+"How the scene's brightness is fitted to the display in HDR. Vanilla is the game's own curve, which "
+"never goes above 1.5 times paper white. PsychoV35 is RenoDX's: the same mid-tones and colour "
+"grade, with highlights that roll off smoothly up to the display's peak. Applies after a restart, "
+"as do peak and paper white changes while it is on."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_TONEMAP_VANILLA"
+msgid "Vanilla"
+msgstr ""
+
+msgctxt "UI_MENU_HDR_TONEMAP_PSYCHOV"
+msgid "PsychoV35"
+msgstr ""
+
+msgctxt "UI_MENU_HDR_TONEMAP_MISSING"
+msgid "Its programs are made by the setup. Set the game up again (an update does it) to add them."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_NEEDS_PSYCHOV"
+msgid "Only with the PsychoV35 tone mapper. Vanilla uses the display's own values, as the console."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_PEAK"
+msgid "HDR peak brightness"
+msgstr ""
+
+msgctxt "UI_MENU_HDR_PEAK_DESC"
+msgid ""
+"The brightest the game draws. Automatic uses the display's peak as Windows reports it. Applies "
+"at once."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_WHITE"
+msgid "HDR paper white"
+msgstr ""
+
+msgctxt "UI_MENU_HDR_WHITE_DESC"
+msgid ""
+"How bright white menus and the scene's mid-tones are. Automatic uses Windows' SDR content "
+"brightness, which is often much brighter than a game wants; 203 nits is the HDR reference. Lower "
+"values leave the highlights more room. Applies at once."
+msgstr ""
+
+msgctxt "UI_MENU_HDR_NITS"
+msgid "%s nits"
 msgstr ""
 
 msgctxt "UI_MENU_SHARPNESS"
@@ -621,6 +796,16 @@ msgid ""
 "Applies at the next start."
 msgstr ""
 
+msgctxt "UI_MENU_LAN_NET"
+msgid "LAN network"
+msgstr ""
+
+msgctxt "UI_MENU_LAN_NET_DESC"
+msgid ""
+"The network LAN play uses, for ZeroTier, N2N, Tailscale or a VPN: pick the one the other players are on. "
+"Automatic picks the best network by itself. Applies at the next start."
+msgstr ""
+
 msgctxt "UI_MENU_VOLUME"
 msgid "Volume"
 msgstr ""
@@ -687,6 +872,14 @@ msgctxt "UI_MENU_RUMBLE_TRIGGERS_DESC"
 msgid "Vibrates the triggers of an Xbox controller too."
 msgstr ""
 
+msgctxt "UI_MENU_RENHDRUM"
+msgid "HD vibration (RenHDrum)"
+msgstr ""
+
+msgctxt "UI_MENU_RENHDRUM_DESC"
+msgid "Plays the game's own HD vibration on player 1's DualSense, Pro Controller, Xbox One S or Steam Controller through RenHDrum, downloaded from its official release when you turn it on. Applies at the next start."
+msgstr ""
+
 msgctxt "UI_MENU_PAD_LAYOUT"
 msgid "Button layout"
 msgstr ""
@@ -713,6 +906,14 @@ msgstr ""
 #. printf format: keep every %... conversion, in the same order.
 msgctxt "UI_MENU_PAD_LAYOUT_IN_USE"
 msgid "in use: %s"
+msgstr ""
+
+msgctxt "UI_MENU_KEYBOARD_MOUSE"
+msgid "Keyboard and mouse"
+msgstr ""
+
+msgctxt "UI_MENU_KEYBOARD_MOUSE_DESC"
+msgid "Off: the game ignores the keyboard and the mouse (controllers only) and the mouse cursor stays free. Esc still opens this menu."
 msgstr ""
 
 msgctxt "UI_MENU_MOUSE_SENS"
@@ -882,6 +1083,10 @@ msgstr ""
 
 msgctxt "UI_MENU_PADS_NONE"
 msgid "No controller connected"
+msgstr ""
+
+msgctxt "UI_MENU_PAD_MOVE_DESC"
+msgid "Press it to trade places with the player before: this controller becomes theirs and theirs becomes this one's. Player 1's controller moves the menu. The order lasts until the game closes. On the right, the battery the controller reports, if any."
 msgstr ""
 
 msgctxt "UI_POWER_LOW"
@@ -2211,6 +2416,23 @@ msgctxt "UI_GB_ERROR"
 msgid "GameBanana did not answer: %s"
 msgstr ""
 
+#. %s: the content ratings GameBanana marks the mod with (e.g. Sexual Themes).
+msgctxt "UI_GB_RATED"
+msgid "Content rating: %s"
+msgstr ""
+
+msgctxt "UI_GB_MATURE"
+msgid "NSFW mods"
+msgstr ""
+
+msgctxt "UI_GB_MATURE_OBFUSCATE"
+msgid "Obfuscate"
+msgstr ""
+
+msgctxt "UI_GB_MATURE_SHOW"
+msgid "Show"
+msgstr ""
+
 #. Under an installed mod that replaces the game's graphics settings archive (general_format).
 msgctxt "UI_MOD_WARN_GRAPHICS"
 msgid "Changes the game's graphics settings: the port's own settings (resolution, quality) go on top, so this mod may do less than on a console, look worse or misbehave"
@@ -2228,6 +2450,16 @@ msgstr ""
 #. Under a mod that changes the game's code (its .ips): the game code is built with it.
 msgctxt "UI_MOD_PLUGIN"
 msgid "Native plugin: runs its own program on your computer alongside the game. Enable it only if you trust where it comes from"
+msgstr ""
+
+#. A mod's button beside Delete: opens the options page its plugin draws (runtime/ui/launcher/mod_page.cpp).
+msgctxt "UI_MOD_OPTIONS"
+msgid "Options"
+msgstr ""
+
+#. The options page of a mod whose plugin has none for this system.
+msgctxt "UI_MOD_NO_OPTIONS"
+msgid "This mod has no options"
 msgstr ""
 
 msgctxt "UI_MOD_CODE_REBUILD"
@@ -2477,6 +2709,18 @@ msgctxt "UI_TOOLS_STEAM_RESTART"
 msgid "Added: restart Steam to see it"
 msgstr ""
 
+#. After Add to Steam, when only some profiles could be updated.
+#. printf format: keep every %... conversion, in the same order.
+msgctxt "UI_TOOLS_STEAM_PARTIAL"
+msgid "Updated %d of %d Steam profiles"
+msgstr ""
+
+#. After Add to Steam, when only some profiles could be updated and Steam is running.
+#. printf format: keep every %... conversion, in the same order.
+msgctxt "UI_TOOLS_STEAM_PARTIAL_RESTART"
+msgid "Updated %d of %d Steam profiles. Restart Steam to see the shortcut."
+msgstr ""
+
 #. Why Add to Steam failed.
 msgctxt "UI_TOOLS_STEAM_NONE"
 msgid "Steam is not installed for this user"
@@ -2501,6 +2745,11 @@ msgstr ""
 #. While the check runs.
 msgctxt "UI_TOOLS_CHECKING"
 msgid "Checking for a new version..."
+msgstr ""
+
+#. The manual update check found no newer version.
+msgctxt "UI_TOOLS_UPDATE_CURRENT"
+msgid "You're up to date."
 msgstr ""
 
 #. Tools page row: %s is the version before the last update.

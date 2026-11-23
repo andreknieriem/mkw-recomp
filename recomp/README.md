@@ -19,7 +19,12 @@ Changes against the original:
 - `gen.py`: the `GENERATED_MARKER` (`MKW_RECOMP_…`) lives in the file itself instead of `tools/check_content.py`;
   `tools/git/pre-commit` watches for it. Every back edge of a loop without calls carries a compiler barrier
   (`__asm__ volatile("" ::: "memory")`): without it clang hoists out of the loop the loads another thread changes and
-  leaves a `jmp` to itself (`main+0x27ebb20`, which `spin_waits.py` does not recognise).
+  leaves a `jmp` to itself (`main+0x27ebb20`, which `spin_waits.py` does not recognise). `patches.h` carries the
+  patch file's SHA-256: the sites are compiled into the C and call the runtime's host functions, so
+  `tools/build/build.py` refuses generated C from another version of the file (run `gen.py` again).
+- A site whose replacement is a `bl` to the patch page: its host function may write only x0-x18. The lifted caller
+  keeps x19-x28 in C locals across a call, as AArch64 callees preserve them, so a host's write to them is lost
+  (lhz120gc1, 23/11/2026: a host that set x21 left the old value and the game crashed in frame 0).
 - `vregs.py` (new) with `gen.py` and `regs.py`: V0-V31 in a function-local array where every V access is one it follows,
   synced with the Cpu where X registers are; with the slow FP paths `preserve_all` on x86-64 Linux (`runtime/cpu/simd.h`
   `SN`). Steam Deck, 1.8.0, Grand Prix with 24 karts, frames 900-1500 after the

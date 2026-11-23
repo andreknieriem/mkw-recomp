@@ -26,11 +26,13 @@ PACK_VERSION = pack.VERSION
 def shipped(files: list[Path]) -> list[Path]:
     """The files of a key that this package ships: a package unzipped by hand over an older one (#50's update) kept
     the files the new one moved or dropped, and they changed the keys (18/11/2026: 0.1.13's sm86/translate/flow.py,
-    moved to frontend/, made the update redo the shaders). A source checkout has no list: every file counts."""
+    moved to frontend/, made the update redo the shaders). A source checkout has no list: every file counts. Paths are
+    compared resolved: the AppImage's setup/ is a symlink into its mount and ROOT is resolved, so a file named through
+    the symlink was not under it (#632: a setup run through the game folder's setup/ stopped at check)."""
     if not SHIPPED.is_file():
         return files
     names = set(SHIPPED.read_text(encoding="utf-8").splitlines())
-    return [f for f in files if f.relative_to(ROOT).as_posix() in names]
+    return [f for f in files if f.resolve().relative_to(ROOT).as_posix() in names]
 
 
 def translator_key() -> str:
@@ -106,6 +108,34 @@ def spec_command(game: Path, work: Path, cc: list[str], crt: Path | None) -> lis
     """spec.py's command line; the compiler goes as JSON, whose paths may have spaces (issue #29)."""
     return [sys.executable, str(ROOT / "sm86/spec/spec.py"), "--out", str(game / "sm86"), "--cache",
             str(work / "nvidia"), "--cc", json.dumps(cc), *(["--crt", str(crt)] if crt else [])]  # fmt: skip
+
+
+def tonemap_key(shaders_key: str) -> str:
+    """The HDR tone mapper's programs' own key (prepare.py "tonemap"): the shaders step's, whose SPIR-V they are made
+    from, and renodx.py's own hash. Apart from the shaders key so that a change to renodx.py redoes only renodx.py
+    (seconds), not the translation of every program for every player."""
+    h = hashlib.sha256()
+    for f in shipped([ROOT / "tools/shaders/renodx.py"]):
+        h.update(f.read_bytes())
+    return f"{shaders_key} renodx {h.hexdigest()[:16]}"
+
+
+def tonemap(game: Path, dest: Path, glslc: str) -> bool:
+    """<dest>/spirv-renodx: RenoDX's tone mapping for the HDR mode (MKW_HDR_TONEMAP, gfx_shader.c), from the translated
+    programs (dest's spirv/, or the played one's when an update set up beside it skipped the shaders), with the
+    spirv-cross, glslangValidator and spirv-val the package carries beside glslc. Beside spirv/, never in it: a write in
+    spirv/ would make its shaders.pack stale. Optional: a failure leaves the game's own programs, and the setup goes
+    on; False then, so the next setup tries again."""
+    spirv = dest / "spirv" if (dest / "spirv").is_dir() else game / "spirv"
+    if not spirv.is_dir():
+        return False
+    try:
+        run([sys.executable, str(ROOT / "tools/shaders/renodx.py"), "--spirv", str(spirv),
+             "--out", str(dest / "spirv-renodx"), "--tools", str(Path(glslc).parent)], env=tool_env(glslc))  # fmt: skip
+    except Failed as e:
+        print(f"tonemap: renodx.py: {e} (the HDR tone mapper stays the game's)", file=sys.stderr)
+        return False
+    return True
 
 
 def shaders(

@@ -316,15 +316,24 @@ bool opt_button(const char *id, UiTextId label, UiTextId desc, const char *value
     return row(id, label, desc, v) == 2;   // A or a click; left and right do nothing
 }
 
+bool opt_start_screen(void) { return g_look->quiet; }
+
+bool opt_button_text(const char *id, const char *label, UiTextId desc, const char *value) {
+    RowView v = {value ? value : "", false, false, NULL};
+    return row_text(id, label, desc, v) == 2;
+}
+
 void opt_group(UiTextId title) {
     ImGui::Dummy(ImVec2(0, 6 * g_scale));
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_look->group), "%s", menu_text(title));
 }
 
-void opt_text(UiTextId text, bool warn) {
+void opt_text(UiTextId text, bool warn) { opt_text(menu_text(text), warn); }
+
+void opt_text(const char *text, bool warn) {
     ImGui::PushTextWrapPos(0);
-    if (warn) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_look->warn), "%s", menu_text(text));
-    else ImGui::TextUnformatted(menu_text(text));
+    if (warn) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g_look->warn), "%s", text);
+    else ImGui::TextUnformatted(text);
     ImGui::PopTextWrapPos();
 }
 
@@ -391,6 +400,35 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     char out[32];
     if (step >= 1) snprintf(out, sizeof out, "%d", (int)lround(n));
     else snprintf(out, sizeof out, "%g", round(n / step) * step);
+    apply(key, out);
+    return true;
+}
+
+bool opt_slider_auto(const char *key, UiTextId label, int lo, int hi, UiTextId desc, const char *fmt,
+                     const char *auto_name, int start) {
+    const char *cur = cfg_value(key);
+    int v = atoi(cur), is_auto = v <= 0;   // "auto" (or nothing) reads as 0
+    char shown[48];
+    if (is_auto) snprintf(shown, sizeof shown, "%s", auto_name);
+    else snprintf(shown, sizeof shown, fmt, v);
+    RowView rv = {shown, is_auto != 0, true, NULL};
+    int s = row(key, label, desc, rv);
+    if (!s) return false;
+    int steps = g_held ? 10 : 1;   // held: ten at a time
+    int n;
+    if (is_auto) {
+        if (s < 0) return false;   // left stops at automatic
+        n = start < lo ? lo : start > hi ? hi : start;
+    } else {
+        n = v + (s == 2 ? 1 : s * steps);
+        if (s == 2 && n > hi) n = 0;           // A / click past the top goes round to automatic
+        else if (n < lo) n = s < 0 && v == lo ? 0 : lo;   // left from the lowest: automatic
+        else if (n > hi) n = hi;
+    }
+    if (n == v && !is_auto) return false;
+    char out[16];
+    if (n <= 0) snprintf(out, sizeof out, "auto");
+    else snprintf(out, sizeof out, "%d", n);
     apply(key, out);
     return true;
 }

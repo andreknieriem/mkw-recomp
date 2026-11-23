@@ -34,6 +34,13 @@ class DamagedSource(Failed):
     reused it and failed the same; prepare.py regenerates once on this."""
 
 
+def cache_failure() -> str:
+    cache = os.environ.get("ZIG_GLOBAL_CACHE_DIR")
+    folder = f" ({cache})" if cache else ""
+    return (f"the compiler could not use its cache folder{folder}, as on a network share or a drive a "
+            "compatibility layer maps. Move the cache to a local drive, or set ZIG_GLOBAL_CACHE_DIR to a folder on one.")
+
+
 def damaged(src: Path) -> bool:
     return b"\0" in src.read_bytes()
 
@@ -52,10 +59,13 @@ def write_link_response(rsp: Path, objects: list[Path], windows_quoting: bool) -
 
 
 def cpu_level() -> str:
-    """The x86-64 level the game code is built for: v3 (AVX2, FMA, BMI2: build.py ARCH_FLAGS) or, with MKW_SETUP_CPU=v2,
-    x86-64-v2 (SSE4.2), for CPUs without AVX2 (an AMD FX, an Intel Core before Haswell). Each level has its own object
-    keys (the flags are in them)."""
-    level = os.environ.get("MKW_SETUP_CPU", "v3")
+    """The x86-64 level the game code is built for: v3 (AVX2, FMA, BMI2: build.py ARCH_FLAGS) or v2 (SSE4.2), for CPUs
+    without AVX2 (an AMD FX, an Intel Core before Haswell): MKW_SETUP_CPU=v2, or the package's own `setup/cpu-level`
+    file (the -noavx2 package, release.py), which the environment overrides. Each level has its own object keys (the
+    flags are in them)."""
+    marker = Path(__file__).resolve().parents[3] / "cpu-level"
+    packaged = marker.read_text().strip() if marker.is_file() else "v3"
+    level = os.environ.get("MKW_SETUP_CPU", packaged)
     if level not in ("v2", "v3"):
         sys.exit(f"MKW_SETUP_CPU={level}: v2 or v3")
     return level
@@ -160,6 +170,8 @@ def compile_game(
         raise Failed(f"linking the game code took over {LINK_TIMEOUT // 60} min: {tail_of(e.stderr)}") from None
     print(f"link: {time.monotonic() - t0:.1f} s, rc {r.returncode}\n{r.stderr}", file=sys.stderr)
     if r.returncode:
+        if "checking cache failed" in r.stderr:
+            raise Failed(f"linking the game code failed: {cache_failure()}")
         raise Failed(f"linking the game code failed: {r.stderr.strip()[-300:]}")
     part.replace(lib)
     emit("progress", total, total)
@@ -183,6 +195,8 @@ def compile_one(
         if damaged(src):
             raise DamagedSource(f"compiling the game code failed: {src.name} has NUL bytes (a damaged write)")
         print(f"compile: {src.name} failed:\n{r.stderr.strip()[:3000]}", file=sys.stderr)
+        if "checking cache failed" in r.stderr:  # #406: zig cannot use its cache folder
+            return f"{src.name}: {cache_failure()}"
         return f"{src.name}: {r.stderr.strip()[-300:]}"
     stamp.write_text(key)
     return ""

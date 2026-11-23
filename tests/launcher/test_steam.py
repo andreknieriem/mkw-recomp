@@ -67,6 +67,19 @@ def test_add_keeps_the_others_replaces_the_same_exe(tmp_path: Path) -> None:
     assert len(steam.read_map(p.read_bytes(), 0)[0]["shortcuts"]) == 2
 
 
+@pytest.mark.parametrize("data", [
+    steam.write_map({"shortcuts": "not a map"}),
+    steam.write_map({"shortcuts": {"0": "not a row"}}),
+    steam.write_map({"unknown": {"keep": "me"}}),
+])
+def test_add_refuses_unexpected_shortcut_structure(tmp_path: Path, data: bytes) -> None:
+    vdf = tmp_path / "shortcuts.vdf"
+    vdf.write_bytes(data)
+    with pytest.raises(ValueError, match="invalid Steam shortcut data"):
+        steam.add(vdf, NAME, EXE, "/games/mkw")
+    assert vdf.read_bytes() == data
+
+
 def test_add_creates_the_file(tmp_path: Path) -> None:
     p = tmp_path / "config" / "shortcuts.vdf"
     p.parent.mkdir()
@@ -97,6 +110,35 @@ def test_add_reports_truncated_shortcuts(
     assert result.value.code == 1
     assert capsys.readouterr().out == "error io shortcuts.vdf contains incomplete or invalid Steam shortcut data\n"
     assert vdf.read_bytes() == data
+
+
+@pytest.mark.parametrize("bad_first", [False, True])
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("data", [b"\x00shortcuts\x00", steam.write_map({"shortcuts": {"0": "bad"}})])
+def test_add_reports_partial_success_and_updates_healthy_profiles(tmp_path, monkeypatch, capsys, bad_first, running, data):
+    good, bad = tmp_path / "userdata/100", tmp_path / "userdata/200"
+    for profile in (good, bad):
+        (profile / "config").mkdir(parents=True)
+    damaged = bad / "config/shortcuts.vdf"
+    damaged.write_bytes(data)
+    iterdir = Path.iterdir
+    order = [bad, good] if bad_first else [good, bad]
+
+    def list_profiles(path):
+        return iter(order) if path == tmp_path / "userdata" else iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_profiles)
+    monkeypatch.setattr(steam, "steam_dir", lambda: tmp_path)
+    monkeypatch.setattr(steam, "steam_running", lambda _: running)
+    monkeypatch.setattr(steam, "write_art", lambda *_: tmp_path / "icon.png")
+    monkeypatch.setattr(sys, "argv", ["steam.py", "add", "--name", NAME, "--exe", EXE, "--dir", "/games/mkw"])
+
+    steam.main()
+    assert capsys.readouterr().out == f"done 1 {int(running)} 1\n"
+    shortcuts = good / "config/shortcuts.vdf"
+    rows = steam.read_map(shortcuts.read_bytes(), 0)[0]["shortcuts"]
+    assert [entry["AppName"] for entry in rows.values()] == [NAME]
+    assert damaged.read_bytes() == data
 
 
 @pytest.mark.parametrize("userdata_kind", ["missing", "file", "empty", "denied"])
