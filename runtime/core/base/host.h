@@ -146,6 +146,12 @@ uint32_t mem_set_attribute(uint64_t a, uint64_t n, uint32_t mask, uint32_t at); 
 uint32_t mem_map(uint64_t dst, uint64_t src, uint64_t n);                       // 0x04
 uint32_t mem_unmap(uint64_t dst, uint64_t src, uint64_t n);                     // 0x05
 uint32_t mem_query(uint64_t a, RtMemoryInfo *out);                              // 0x06
+int mem_guest_heap_readable(uint64_t a, uint64_t n);       // as below, the game's heap only (no alias pages)
+int mem_guest_readable(uint64_t a, uint64_t n);            // 1: [a, a+n) is the game's heap or mapped alias pages,
+                                                           // not a moved stack's source or a trapped page, which the
+                                                           // runtime may read without a fault it cannot handle; from
+                                                           // memory.c's books, no system call. 0: cannot tell, ask
+                                                           // plat_mem_readable
 uint32_t mem_map_physical(uint64_t a, uint64_t n);                              // 0x2C
 uint32_t mem_unmap_physical(uint64_t a, uint64_t n);                            // 0x2D
 int mem_info(uint32_t id, uint64_t *out);                  // GetInfo memory ids 2-7, 12-17, 21, 22, 28; 0 if not a memory id
@@ -171,7 +177,8 @@ int mem_freeze(uint64_t a);                                // makes the 2 MiB re
 int mem_frozen(uint64_t a);                                // the 2 MiB region of a is frozen: no page in it changed
                                                            // since its freeze
 void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen regions over [a, a+n) writable again;
-                                                           // before a kernel write (file read) into guest memory;
+                                                           // before a kernel write (file read, socket receive) into
+                                                           // guest memory (mem_io_begin);
                                                            // commits the range first (mem_commit_range)
 void mem_io_begin(uint64_t a, uint64_t n);                 // mem_thaw, and until mem_io_end no page of the range is swapped
 void mem_io_end(uint64_t a, uint64_t n);                   // for the GPU's (mem_share): around a kernel write into it
@@ -229,6 +236,9 @@ void mem_copy_out(void *dst, uint64_t a, uint64_t n);                    // memc
 void mem_early_log(uint64_t frame);                                       // every frame; a line every 600
 void mem_early_gpu_wrote(uint64_t a, uint64_t n, uint64_t fence);         // the replay: submission fence writes [a, a+n)
 void mem_early_invalidate(uint64_t a, uint64_t n);                        // the game reads [a, a+n) of a cached pool next
+int mem_early_sub_mode(void);                                             // MKW_EARLY_SUBMASK: 0 off, 1 on, 2 B blocks
+void mem_early_sub_wrote(const uint64_t *r, int n, uint64_t fence);      // MKW_EARLY_SUBMASK: all that fence writes,
+                                                                          // n (addr, size) pairs known at its submit
 void mem_trap_stats(uint64_t *now, uint64_t *trapped_pages, uint64_t *access_fills, uint64_t *other_fills);
                                                            // pages trapped now; trapped and filled since the last call
 void mem_kernel_free(void *p, uint64_t size);              // TLR/TLS reuse after thread exit
@@ -250,6 +260,7 @@ void hostfn_time_report(uint64_t frame);                   // MKW_HOST_TIME=1: h
 void hostfn_time_window(uint64_t frame);                   // the same since the last report, now (seqwatch.c MKW_SEQ_EXIT)
 void seqwatch_frame(uint64_t frame);                       // each present: phases whose update stopped have ended
 int seqwatch_window(void);                                 // MKW_SEQ_EXIT's window is open: no periodic host time report
+void seqwatch_exit(void);                                  // ctl exit: the run ends at its next present, as MKW_SEQ_EXIT
 int64_t seqwatch_since_us(void);                         // since MKW_SEQ_UNTIL's event, -1 before (the A/B world clock)
 int seqwatch_hold(void);                                   // a MKW_SEQ_HOLD node is active: no input script presses
 void seqwatch_movie_end(void);                              // a video reached its end of stream (ov_codec.c)
@@ -328,16 +339,18 @@ int ov_movie_playing(void);  // ov_codec.c: a full-screen movie (1280 wide or mo
 uint64_t frame_step_ticks(void);                           // game time since the first present in 60 Hz ticks (input scripts)
 int frame_logic_hz(void);                                  // game.c MKW_LOGIC_HZ: game steps and vsync ticks a second (60)
 void frame_logic_hz_60(void);                              // patches.c: the version has no logichz set, 60 whatever it says
+void frame_logic_hz_reread(void);                          // probes: the next frame_logic_hz reads MKW_LOGIC_HZ again
 // In-launch A/B measurement: MKW_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
 // game time in the order A B B A (repeated; B A A B with MKW_AB_INVERT=1); rt_ab() is 1 in the B blocks, 0 in A
 // blocks, before the world clock and without MKW_AB. rt_knob(name, def) reads the switch MKW_<name> once per call
-// (def when unset): 0 off, 2 for "ab" (on in the B blocks only), 1 for anything else;
+// (def when unset): 0 off, 2 for "ab" (on in the B blocks only), 3 for "ba" (on in the A blocks only: a switch that is
+// on by default turned off in B, beside others turned on there), 1 for anything else;
 // callers keep it and test it with RT_KNOB_ON. The perf line counts the B frames of its window (tools/ab_summary.py
 // compares the windows that are wholly A or wholly B).
 int rt_ab(void);
 int rt_knob(const char *name, const char *def);
 int rt_spin_less(void);   // kernel.c: MKW_SPIN_LESS (experiment, perf-deck)
-#define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode))
+#define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode) == 3 ? !rt_ab() : (mode))
 extern volatile uint64_t nvn_timestamp_last; // nvn_ext.c: the counter timestamp the game read last (ticks)
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and
                                                            // present interval (vsync ticks of MKW_LOGIC_HZ)
@@ -357,12 +370,18 @@ typedef struct {
     // trials toward a faster interval below 30 fps (fps_auto.c): the intervals that held HELD_S, frames left of the
     // trial under way (from: the interval it left), frames until the next one and its wait in seconds
     unsigned held, trial, trial_wait;
-    int trial_from;
+    int trial_from, trial_ok;   // trial_ok: one held, not yet HOLD_MIN_S without an up
     double trial_s;
+    // game time the frames lost (real time past it), decayed over about two seconds: all frames, and those run at this
+    // interval that a stall does not explain (fps_auto.c)
+    double lost, lost_held;
+    int cap;         // the slowest interval the caller uses now, 0: none (fps_auto_cap)
+    int median_up;   // 1: up on the median alone, without the game time lost (the rule before it; set by the caller)
 } FpsAuto;
-void fps_auto_reset(FpsAuto *a);                           // interval 1, no history
-int fps_auto_step(FpsAuto *a, double measured_ms, double real_ms);   // a frame's game measure and real period in,
-                                                                     // the interval to use out
+void fps_auto_reset(FpsAuto *a);   // interval 1, no history
+void fps_auto_cap(FpsAuto *a, int cap);   // the slowest interval in use now (out of a race: 30 fps), 0 none
+// A frame's game measure, real period and game time (below 0: not known, its interval's) in, the interval to use out
+int fps_auto_step(FpsAuto *a, double measured_ms, double real_ms, double game_ms);
 int probe_discord(void);                                   // discord_probe.c: Rich Presence against the local Discord
 int probe_dsu(void);                                       // dsu_probe.c: the DSU motion client against a fake server
 int probe_pads(void);                                      // pads_probe.c: players and their gamepads, traded (virtual gamepads)

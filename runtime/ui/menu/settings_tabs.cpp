@@ -119,7 +119,9 @@ static void row_game_lang(void) {
         {"zh-CN", UI_MENU_LANGNAME_ZH_HANS}, {"zh-TW", UI_MENU_LANGNAME_ZH_HANT}, {"ko", UI_MENU_LANGNAME_KO},
         // ours, rebuilt over the game's Spanish and British English (tools/i18n/game_texts.py)
         {"ca", UI_MENU_LANGNAME_CA}, {"gl", UI_MENU_LANGNAME_GL}, {"eu", UI_MENU_LANGNAME_EU},
-        {"tr", UI_MENU_LANGNAME_TR},
+        {"tr", UI_MENU_LANGNAME_TR}, {"vi", UI_MENU_LANGNAME_VI}, {"uk", UI_MENU_LANGNAME_UK},
+        {"id", UI_MENU_LANGNAME_ID},
+        {"ar", UI_MENU_LANGNAME_AR}, {"hi", UI_MENU_LANGNAME_HI},
         // added by updates (Polish 1.5.0, Thai 1.7.0): listed only when this copy of the game ships them
         {"pl", UI_MENU_LANGNAME_PL}, {"th", UI_MENU_LANGNAME_TH},
     };
@@ -416,6 +418,9 @@ static void tab_graphics(float scale) {
         static const char *const vals[] = {"original", "540", "720", "900", "1080", "1440", "2160"};   // 2160: issue #55
         const char *names[7] = {menu_text(UI_MENU_RESOLUTION_ORIGINAL), "540p", "720p", "900p", "1080p", "1440p", "2160p"};
         opt_choice_list("MKW_RESOLUTION", UI_MENU_RESOLUTION, vals, names, 7, UI_MENU_RESOLUTION_DESC);
+        // #880: on a 4 GB card at 1080 lines the driver counted 5380 MiB in a race (w880a, 1050 Ti); FSR 3.1's
+        // upscaling and frame generation were 65 and 105 of it, so the note goes here, not under those engines
+        if (vk_vram_full()) opt_text(UI_MENU_VRAM_FULL, true);
     }
     static const UiTextId up[] = {UI_MENU_UPSCALER_FSR, UI_MENU_UPSCALER_BILINEAR};
     opt_choice("MKW_UPSCALER", UI_MENU_UPSCALER, up, 2, UI_MENU_UPSCALER_DESC);
@@ -449,11 +454,7 @@ static void tab_graphics(float scale) {
         const char *names[6] = {menu_text(UI_MENU_FPS_AUTO), "Players", "60", "30", "20", "15"};
         opt_choice_list("MKW_FPS", UI_MENU_FPS, vals, names, 6, UI_MENU_FPS_DESC);
     }
-    {   // game steps a second (core/boot/game.c frame_logic_hz), read at start
-        static const char *const vals[] = {"60", "120", "144", "240"};
-        const char *names[4] = {"60 Hz", "120 Hz", "144 Hz", "240 Hz"};
-        opt_choice_list("MKW_LOGIC_HZ", UI_MENU_LOGIC_HZ, vals, names, 4, UI_MENU_LOGIC_HZ_DESC);
-    }
+    // No "Logic rate" row (UI_MENU_LOGIC_HZ) until rates above 60 work: core/boot/game.c frame_logic_hz
     {   // frames made between the game's (gfx/vk/device/vk_framegen.c), live
         static const char *const vals[] = {"off", "auto", "players", "2", "3", "4", "120"};
         const char *names[7] = {menu_text(UI_MENU_PERF_OFF), menu_text(UI_MENU_FPS_AUTO), "Players", "2x", "3x", "4x", "120 fps"};
@@ -491,6 +492,7 @@ static void tab_sound(float scale) {
         opt_choice_list("MKW_AUDIO_CHANNELS", UI_MENU_SPEAKERS, vals, names, 3, UI_MENU_SPEAKERS_DESC);
     }
     opt_toggle("MKW_BACKGROUND_MUTE", UI_MENU_BACKGROUND_MUTE, UI_MENU_BACKGROUND_MUTE_DESC);   // audio/audio_mixer.c
+    opt_toggle("MKW_MUTE", UI_MENU_MUTE, UI_MENU_MUTE_DESC);   // also the Mute Toggle key (Controls tab, menu_mute_key)
     opt_end();
 }
 
@@ -567,6 +569,7 @@ static void tab_controls(float scale) {
 #endif
     opt_toggle("MKW_SWITCH2", UI_MENU_SWITCH2, UI_MENU_SWITCH2_DESC);   // input/switch2.c, at the next start
     opt_toggle("MKW_DSU", UI_MENU_DSU, UI_MENU_DSU_DESC);   // input/dsu.c, live
+    opt_toggle("MKW_JOYCON_COMBINE", UI_MENU_JOYCON_COMBINE, UI_MENU_JOYCON_COMBINE_DESC);   // gfx_window_sdl.c, at the next start
     opt_slider("MKW_STICK_DEADZONE", UI_MENU_STICK_DEADZONE, 0, 40, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%");   // input.c
     opt_toggle("MKW_KEYBOARD_MOUSE", UI_MENU_KEYBOARD_MOUSE, UI_MENU_KEYBOARD_MOUSE_DESC);   // input.c, live
     opt_slider("MKW_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.1f, "%.1f");
@@ -604,7 +607,7 @@ static void tab_general(float scale) {
         UI_MENU_LANGNAME_PT, UI_MENU_LANGNAME_PT_BR, UI_MENU_LANGNAME_RU, UI_MENU_LANGNAME_ZH_HANS,
         UI_MENU_LANGNAME_ZH_HANT, UI_MENU_LANGNAME_KO, UI_MENU_LANGNAME_ES_419, UI_MENU_LANGNAME_CA,
         UI_MENU_LANGNAME_GL, UI_MENU_LANGNAME_EU, UI_MENU_LANGNAME_PL, UI_MENU_LANGNAME_TR, UI_MENU_LANGNAME_UK,
-        UI_MENU_LANGNAME_TH,
+        UI_MENU_LANGNAME_TH, UI_MENU_LANGNAME_VI, UI_MENU_LANGNAME_ID, UI_MENU_LANGNAME_AR, UI_MENU_LANGNAME_HI,
     };
     opt_choice("MKW_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
     opt_toggle("MKW_LAN", UI_MENU_LAN, UI_MENU_LAN_DESC);   // sdk/ov/ov_socket.c, the lan set of recomp/patches-mkw.txt
@@ -779,6 +782,9 @@ static void tab_hacks(float scale) {
     static const UiTextId quick[] = {UI_MENU_OFF, UI_MENU_QUICK_RACE_TT, UI_MENU_QUICK_RACE_GP, UI_MENU_QUICK_RACE_FREE};
     opt_choice("MKW_QUICK_RACE", UI_MENU_QUICK_RACE, quick, 4, UI_MENU_QUICK_RACE_DESC);
     opt_toggle("MKW_FREEZE_KEYS", UI_MENU_FREEZE_KEYS, UI_MENU_FREEZE_KEYS_DESC);
+    // turbo's and freeze's keys on the controller, for Steam's Gaming Mode (input/input_map.c input_hack_gate)
+    static const UiTextId pad[] = {UI_MENU_OFF, UI_MENU_HACK_PAD_MINUS, UI_MENU_HACK_PAD_LSTICK};
+    opt_choice("MKW_HACK_PAD", UI_MENU_HACK_PAD, pad, 3, UI_MENU_HACK_PAD_DESC);
     opt_toggle("MKW_CLASSIC_GP", UI_MENU_CLASSIC_GP, UI_MENU_CLASSIC_GP_DESC);
     opt_toggle("MKW_CLASSIC_VS", UI_MENU_CLASSIC_VS, UI_MENU_CLASSIC_VS_DESC);
     opt_end();

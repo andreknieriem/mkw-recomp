@@ -8,7 +8,8 @@
 enum { OE_MSG_FOCUS_STATE_CHANGED = 15, OE_MSG_OPERATION_MODE_CHANGED = 30, OE_MSG_PERFORMANCE_MODE_CHANGED = 31 };
 void oe_push_message(uint32_t message);                   // ov_system.c
 void oe_set_focus(int in_focus);                          // ov_system.c: GetCurrentFocusState; MKW_ASSUME_FOCUS pins 1
-int oe_hold_focus(int out, int suspend);                  // ov_system.c: a plugin holds the game out of focus; 1 suspended
+int oe_hold_focus(int out, int suspend);                  // ov_system.c: a plugin or the pause holds the game out of focus; 1 suspended
+int oe_suspended(void);                                   // ov_system.c: 1 while a hold suspends the game (audren.c stops)
 typedef struct { uint64_t alloc, free, realloc, user; } OvNvAllocator;
 typedef struct { OvNvAllocator graphics, devtools; uint64_t memory, memory_size; int initialized; } OvNvState;
 const OvNvState *ov_nv_state(void);                        // ov_gfx.c
@@ -29,7 +30,9 @@ int gfx_window_focused(void);
 void gfx_swapchain_lock(void);     // the present path's swapchain lock (Reflex's calls, vk_reflex_frame.c)
 void gfx_swapchain_unlock(void);
 int gfx_window_focus_hold(int out, int suspend);   // MkwPluginApi.focus_set: out of focus and silent while held; 1 suspended
-int gfx_window_focus_held(void);
+int gfx_window_focus_held(void);   // a plugin's hold or the pause: the output is silent (audio_mixer.c)
+int gfx_window_pause(int on);      // the pause key (core/hacks/pause.c): HOME and its suspension; 1 suspended
+int gfx_window_paused(void);
 int gfx_window_lines(void);   // lines of the picture the window will show (monitor in fullscreen); 0 unknown
 int gfx_window_shape(int *w, int *h);   // its width and lines; 0 unknown (w and h then untouched)
 
@@ -121,6 +124,10 @@ int gfx_shader_mesh_kind(const GfxShader *s);             // GFX_MESH_*, from th
 // Task/mesh as compute: the program's compute form, NULL if none; and whether s is one.
 const GfxShader *gfx_shader_cs_variant(const GfxShader *s);
 int gfx_shader_cs_of_mesh(const GfxShader *s);
+// A program translated with SM86_BINDLESS (sm86/translate/glsl/bindless.py): its constant banks and storage buffers
+// are read through the per-draw row the replay writes (vk_exec_bl.c, MKW_BINDLESS), the row's address in the push
+// constants.
+int gfx_shader_bindless(const GfxShader *s);
 const GfxShader *gfx_shader_mesh_cs_vs(void);              // its draw's vertex shader (17 vec4 attributes), NULL if missing
 int gfx_shader_is_mesh_cs_vs(const GfxShader *s);
 #define MESH_CS_VWORDS 68                                  // words a vertex: position and 16 generics (head.py MESH_VWORDS)

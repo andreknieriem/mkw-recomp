@@ -1,4 +1,4 @@
-// mkw.ini: file-backed defaults for the MKW_* environment variables (docs/controls.md, mkw.ini.example).
+// mkw.ini: file-backed defaults for the MKW_* environment variables (the keyboard layout: runtime/input/README.md; each setting: the table below).
 // Format: "key = value" lines, '#' or ';' at the start of a line begins a comment, [sections] only group. A key is a
 // variable name without "MKW_" (an optional MKW_ prefix is accepted), case-insensitive. A value is the rest of the
 // line, trimmed, optionally in double quotes; an empty value counts as unset. The environment wins over the file.
@@ -33,7 +33,7 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // One row per name the runtime reads (and the patch sets in generated/), without the prefix. A file key outside the
 // table is logged as unknown, so a new variable gets its row here. S: a setting the menu shows (CfgMeta: the value in
 // effect when the key is unset, what the key accepts, whether it applies at once) and the mkw.ini section cfg_set
-// writes it to when the file lacks it (mkw.ini.example's sections; NULL: none). The only place a default lives:
+// writes it to when the file lacks it (mkw.ini's section names; NULL: none). The only place a default lives:
 // consumers read cfg_value / cfg_int / cfg_double / cfg_bool. A row with an empty default has no fixed value (it
 // depends on the machine); its consumer reads cfg_get and keeps an "unset" branch. K: a key with no menu row (add it in
 // alphabetical order, one per line, so two additions rarely meet); KS: the same with an ini section.
@@ -108,6 +108,7 @@ static const CfgRow rows[] = {
     S("VOLUME", "audio", "100", "0..100", LIVE),
     S("AUDIO_CHANNELS", "audio", "auto", "auto|2|6", RESTART),
     S("BACKGROUND_MUTE", "audio", "0", "0|1", LIVE),
+    S("MUTE", "audio", "0", "0|1", LIVE),
     S("MOTION", "input", "1", "0|1", LIVE),
     S("RUMBLE_STRENGTH", "input", "130", "0..300", LIVE),
     S("RUMBLE_CURVE", "input", "0.6", "0.2..1.5", LIVE),
@@ -115,6 +116,7 @@ static const CfgRow rows[] = {
     S("RENHDRUM", "input", "0", "0|1", RESTART),   // Windows: renhdrum.dll beside the exe plays player 1's gamepad (renhdrum_host.h)
     S("PAD_LAYOUT", "input", "auto", "auto|nintendo|xbox", LIVE),
     S("PAD_P2", "input", "0", "0|1", LIVE),
+    S("JOYCON_COMBINE", "input", "1", "0|1", RESTART),   // 0: a left and a right Joy-Con stay two mini-gamepads, one each for two players (SDL joins them by default)
     S("BUTTON_ICONS", "input", "auto", "auto|nintendo|xbox|playstation|keyboard", LIVE),
     S("MENU_SHORTCUT", "input", "minus_plus", "minus_plus|guide", LIVE),
     S("KEYBOARD_MOUSE", "input", "1", "0|1", LIVE),   // the Controls row that turns the keyboard and mouse off for the game (#663)
@@ -126,7 +128,7 @@ static const CfgRow rows[] = {
     S("DSU", "input", "0", "0|1", LIVE),
     S("DSU_SERVER", "input", "127.0.0.1:26760", NULL, LIVE),
     S("DSU_SLOT", "input", "0", "0..3", LIVE),
-    S("MENU_LANG", "language", "", "en|ja|fr|de|it|es|nl|pt|pt-BR|ru|zh-Hans|zh-Hant|ko|es-419|ca|gl|eu|pl|tr|uk|th", LIVE),
+    S("MENU_LANG", "language", "", "en|ja|fr|de|it|es|nl|pt|pt-BR|ru|zh-Hans|zh-Hant|ko|es-419|ca|gl|eu|pl|tr|uk|th|vi|id|ar|hi", LIVE),
     S("UPDATE_CHECK", "launcher", "1", "0|1", LIVE),
     S("START_SCREEN", "launcher", "auto", "auto|always|skip", LIVE),   // ui/launcher/launcher.cpp console_start
     S("DISCORD", "launcher", "0", "0|1", LIVE),   // Discord Rich Presence (core/presence): off by default, the player's friends see it
@@ -180,6 +182,9 @@ static const CfgRow rows[] = {
     S("SEED", "hacks", "", NULL, RESTART),
     S("UNLOCK_ALL", "hacks", "0", "0|1", RESTART),
     S("FREEZE_KEYS", "hacks", "0", "0|1", LIVE),
+    // input/input_map.c input_hack_gate: the modifier of the controller's pairs for the keys above (with ZR, ZL, R);
+    // they act only while turbo is hold/toggle or the freeze keys are on, so the console's pad is unchanged by default
+    S("HACK_PAD", "hacks", "minus", "off|minus|lstick", LIVE),
     S("QUICK_RACE", "hacks", "off", "off|tt|gp|free", RESTART),
     S("CLASSIC_GP", "hacks", "0", "0|1", LIVE),   // core/hacks/classic.c: the cups' intermissions become laps on one course
     S("CLASSIC_VS", "hacks", "0", "0|1", LIVE),   // core/hacks/classic.c: VS races' routes become laps on one course
@@ -262,6 +267,7 @@ static const CfgRow rows[] = {
     K("FLIGHT_DIR"),
     K("FLIGHT_FRAMES"),
     K("FLIGHT_THUMBS"),
+    K("FPS_AUTO_LOSS"),
     K("FREEZE_IDLE"),
     K("GLYPH_DUMP"),
     K("GPL_DRAW_BUILD"),
@@ -272,8 +278,10 @@ static const CfgRow rows[] = {
     K("GPU_MEM_LIMIT"),
     K("GPU_NAME"),
     K("HDR_FAKE"),
+    K("HDR_FORCE"),
     K("HL_TRACE"),
     K("HUD_PROBE"),
+    K("IMMEDIATE_AT_TIME"),
     K("INPUT"),
     K("INPUT_SCRIPT"),
     K("LATENCY"),
@@ -316,6 +324,7 @@ static const CfgRow rows[] = {
     K("REG_LATE"),
     K("REG_QUEUED"),
     K("REPLAY_CHECK"),
+    K("REPLAY_PAR"),
     K("RESOLVE_CHECK"),
     K("ROMFS"),
     K("ROMFS_MODS"),
@@ -348,12 +357,14 @@ static const CfgRow rows[] = {
     K("TEMPORAL_NGX"),
     K("TEX_OVERWRITTEN"),
     K("TEX_PRESSURE"),
+    K("TEX_RACE_PURGE"),
     K("TEX_RELEASED_MIB"),
     K("TRACE_UBO"),
     K("TRACE_UBO_OUT"),
     K("UBO_PARTIAL"),
     K("UBO_PARTIAL_CHECK"),
     K("UBO_SNAPSHOT"),
+    K("UI_PANE_MAP"),
     K("UPDATE_AS"),
     K("UPDATE_REPO"),
     K("USNAP_CMP"),
@@ -405,7 +416,11 @@ static void add(char *key, char *value, int line) {
     key = norm_key(key);
     value = unquote(value);
     if (!*key) return;
-    if (!is_known(key)) rt_log("cfg: mkw.ini line %d: unknown key '%s'", line, key);
+    // Not in the table, still read: cfg_get takes any MKW_ name from here, like the environment (#637: REPLAY_PAR = 0
+    // was applied, and "unknown key" made it look ignored)
+    if (!is_known(key))
+        rt_log("cfg: mkw.ini line %d: '%s' is not one of the settings' keys: still read as MKW_%s (a misspelt name "
+               "does nothing)", line, key, key);
     if (!*value) return;   // "key =" leaves the setting at its default
     for (int i = 0; i < n_entries; i++)
         if (!strcmp(entries[i].key, key)) {   // a repeated key: the later line wins
@@ -721,6 +736,15 @@ int cfg_int(const char *name) {
     char *end;
     long l = strtol(v, &end, 10);
     return end == v || *end ? (int)default_number(name) : (int)l;
+}
+
+int cfg_int_in(const char *name, int lo, int hi) {
+    const char *value = cfg_value(name);
+    long v = strtol(value, NULL, 10);   // atoi's reading ("540p" is 540, a word is 0), without atoi's overflow
+    if (v >= lo && v <= hi) return (int)v;
+    int fallback = (int)default_number(name);
+    rt_log("cfg: %s=%s is outside %d..%d: using %d", name, value, lo, hi, fallback);
+    return fallback;
 }
 
 // "0", "off", "false", "no" are false and "1", "on", "true", "yes" true, in any case; another number is true as it was; a
@@ -1064,6 +1088,11 @@ void cfg_init(void) {
     initialized = 1;
     load_ini();
     const char *selected = cfg_get("MKW_GAME_DIR");
+    // RecompLauncher names the folder it keeps a game's data in ({data}, <game>/recompdata) in RECOMPLAUNCHER_DATA,
+    // for the game and its setup step, with its Easy Setup or without. With no folder chosen here (MKW_GAME_DIR, or
+    // Choose game folder), the game is built, set and saved there, so one folder holds it however it was started.
+    const char *launcher_data = getenv("RECOMPLAUNCHER_DATA");
+    if ((!selected || !*selected) && launcher_data && *launcher_data) selected = launcher_data;
     if (selected && *selected) {
         char dir[CFG_GAME_DIR_MAX + 1];
         game_dir_invalid = !resolve_game_dir(selected, dir, sizeof dir);

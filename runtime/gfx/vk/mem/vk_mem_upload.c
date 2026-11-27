@@ -42,6 +42,7 @@ static Batch *inflight;
 static int ninflight, cap_inflight;
 static Batch *spare;                  // completed batches whose command buffer and fence are reused
 static int nspare, cap_spare;
+static int fence_waiters;   // flushes waiting for a batch's fence without cmd_lock (vk_upload_flush)
 static uint64_t next_seq, done_seq;   // batches handed out / completed (all batches up to done_seq)
 static Dead *dead;
 static int ndead, cap_dead;
@@ -122,7 +123,7 @@ VkCommandBuffer vk_upload_begin(void) {
     }
     retire(c, 0);
     memset(&open_b, 0, sizeof open_b);
-    if (nspare) {
+    if (nspare && !fence_waiters) {   // a spare's fence may be one a flush waits for without cmd_lock
         Batch s = spare[--nspare];
         open_b.cb = s.cb, open_b.fence = s.fence, open_b.stg = s.stg, open_b.cap = s.cap;
         vkResetCommandBuffer(open_b.cb, 0);
@@ -150,6 +151,17 @@ VkCommandBuffer vk_upload_begin(void) {
 void vk_upload_end(void) {
     depth--;
     plat_rmutex_unlock(&cmd_lock);
+}
+
+// Whether upload batch seq (vk_upload_flush's answer) is done on the GPU; no wait
+int vk_upload_done(uint64_t seq) {
+    VkCtx *c = vk_ctx();
+    plat_once(&cmd_once, cmd_init, NULL);
+    plat_rmutex_lock(&cmd_lock);
+    if (c) retire(c, 0);
+    int done = done_seq >= seq;
+    plat_rmutex_unlock(&cmd_lock);
+    return done;
 }
 
 void vk_upload_work(uint64_t texels) {
@@ -247,6 +259,20 @@ static void *staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc, int
 
 void *vk_staging(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) { return staging(size, buf, alloc, 1); }
 
+void *vk_staging_try(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc) {
+    VkCtx *c = vk_ctx();
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size ? size : 16,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo aci = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    // the staging pool once staging() made it (the first upload); the default pool before
+    if (__atomic_load_n(&stg_pool_tried, __ATOMIC_ACQUIRE) && stg_pool && bi.size <= STG_BLOCK / 2) aci.pool = stg_pool;
+    VmaAllocationInfo info;
+    VkResult r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, &info);
+    if (r != VK_SUCCESS && aci.pool) aci.pool = NULL, r = vmaCreateBuffer(c->vma, &bi, &aci, buf, alloc, &info);
+    return r == VK_SUCCESS ? info.pMappedData : NULL;
+}
+
 // Out of memory: released and idle textures go (vk_texture_trim), and, with no vk_upload_begin open (this thread's or
 // another's: the lock waits for it), the open batch is sent and waited for; then the GPU and the batches in flight are
 // waited for and what they held is freed. What was released or evicted while the batch was open waits for it (defer),
@@ -258,6 +284,7 @@ void vk_mem_relieve(uint64_t bytes, const char *what) {
     uint64_t t0 = plat_now_ns();
     vk_texture_trim(bytes);
     plat_once(&cmd_once, cmd_init, NULL);
+    if (__atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) != plat_thread_id()) vk_sparse_binds_now();   // as vk_upload_flush
     plat_rmutex_lock(&cmd_lock);
     int outside = !depth;
     if (outside) vk_upload_flush(1);
@@ -304,6 +331,12 @@ void vk_upload_flush_over(VkDeviceSize limit) {
 
 uint64_t vk_upload_flush(int wait) {
     plat_once(&cmd_once, cmd_init, NULL);
+    // The sparse binds still pending first, as a frame part does (vk_sync.c): a copy in this batch into a tile mapped
+    // since the last submission (WriteTexels) landed on unbound memory and was lost (probe-vkmem's sparse tile,
+    // 24/11/2026). Before cmd_lock, and not when this thread already holds it (vk_mem_relieve, a flush inside
+    // vk_upload_begin): the binds take sp_lock, and slot_get takes cmd_lock under sp_lock, so taking sp_lock
+    // under cmd_lock would invert that order.
+    if (__atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) != plat_thread_id()) vk_sparse_binds_now();
     plat_rmutex_lock(&cmd_lock);
     VkCtx *c = vk_ctx();
     uint64_t seq = next_seq;
@@ -329,9 +362,18 @@ uint64_t vk_upload_flush(int wait) {
         inflight[ninflight++] = open_b;
         open_active = 0;
     }
+    // The wait leaves cmd_lock (unless this thread holds it further out): the replay sends every submission's uploads
+    // under it (vk_sync.c), and the game's thread waiting here for a texture write-back's copies held it through the
+    // GPU's time (sim2-lock-ahead: 18 ms a second of holds a thread slept on). The fence waited for is not reused
+    // meanwhile (fence_waiters: vk_upload_begin makes a new one instead of resetting a spare's).
     if (c && wait) {
         while (ninflight && done_seq < seq) {
-            vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+            VkFence f = inflight[0].fence;
+            fence_waiters++;
+            plat_rmutex_unlock(&cmd_lock);
+            vkWaitForFences(c->device, 1, &f, VK_TRUE, UINT64_MAX);
+            plat_rmutex_lock(&cmd_lock);
+            fence_waiters--;
             retire(c, 0);
         }
     }

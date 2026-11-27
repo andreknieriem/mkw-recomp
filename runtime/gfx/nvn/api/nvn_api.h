@@ -43,6 +43,7 @@ _Static_assert(sizeof(nvn_mapping_t) == 0x28, "NVNmappingRequest stride");
 
 const pool_t *nvn_pool_find(uint64_t addr, uint64_t len);  // GPU-visible pool holding [addr, addr+len], NULL if none
 uint64_t nvn_new_serial(void);                             // next tex_t / prog_t serial, from 1
+void nvn_copy_explain(const void *addr);                   // MKW_COPY_CHECK: before a "corrupt command record" fatal
 uint64_t nvn_fence_last(void);                             // fence value of the newest submit (0 before the first)
 void nvn_present_fence_note(void);                         // a present: notes the newest fence (SyncWait census)
 void nvn_sync_wait_window(void);                           // a present: the waits of the last 60, by where the value was
@@ -52,6 +53,8 @@ void nvn_guest_written(uint64_t addr, uint64_t size);      // the host or the ga
 // MKW_TRACE=perf: MemoryPoolFlushMappedRange [0] and BufferFlushMappedRange [1] calls [0] and bytes [1] by the pool's
 // CPU class (0 CPU_CACHED, 1 CPU_UNCACHED, 2 other) since the previous call.
 void nvn_flush_stats(uint64_t out[2][3][2]);
+// Pools the game initialized again while still live (finalized first since then) and their bytes, since start.
+void nvn_pool_reinit_stats(int64_t *n, int64_t *bytes);
 void nvn_submit_prepare(const uint64_t *handles, int n);   // weak no-op; the command-buffer slice reads deferred binds
 // Asynchronous replay: as nvn_submit_prepare, writing the handles to replay to out (a clone where a still queued
 // submission uses the same recording with other deferred binds)
@@ -94,7 +97,9 @@ void nvn_event_cpu_signal(volatile uint32_t *val);   // nvnEventSignal: nvn_qord
 // end as it is; 1, it waits for another queue's work and is held (*fe: nvn_qorder_attach it to the back end's slot).
 int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **fe);
 void nvn_qorder_attach(void *fe, void *slot);
-uint64_t nvn_stream_handle(const uint8_t *ops, size_t n);   // nvn_api_cmd.c: a replay-only recording of these ops
+void nvn_qorder_views(int views);   // replay: shadow-map runs, MKW_QUEUE_WAITS=auto
+uint8_t *nvn_stream_alloc(size_t n);                        // nvn_api_cmd.c: room for n bytes of ops, written there,
+uint64_t nvn_stream_commit(uint8_t *ops, size_t n);         // then a replay-only recording of them
 typedef struct { uint64_t type, addr; } p_report_counter;  // OP_REPORT_COUNTER: NVNcounterType, NVNcounterData address
 typedef struct { uint64_t type; } p_reset_counter;         // OP_RESET_COUNTER
 typedef struct { uint64_t src, dst, size; } p_copy_b2b;    // OP_COPY_B2B: GPU addresses
@@ -118,12 +123,30 @@ static inline const void *nvn_op_payload(const op_hdr *h) { return h + 1; }
 int nvn_handle_live(uint64_t handle);                      // 1 while the handle's copy exists (its control memory was
                                                            // not added again)
 uint64_t nvn_handle_bytes(uint64_t handle);                // bytes of the copy, OP_BEGIN to OP_END; 0 if not live
+uint64_t nvn_copy_size(uint64_t handle);                   // the same for a copy being submitted, without the lock
 extern uint32_t nvn_sub_sp_reports, nvn_sub_reports, nvn_sub_events, nvn_sub_waits;
 #define NVN_EARLY_MAX 4096
 typedef struct { uint64_t addr, size; int kind; } NvnEarlyDst;   // MKW_EARLY_READ: a submit's GPU write destinations
 extern NvnEarlyDst nvn_sub_dst[NVN_EARLY_MAX];
 extern int nvn_sub_ndst;
+// MKW_EARLY_SUBMASK (nvn_subw.c): the ranges a submit's GPU work writes, known at the submit. The walk: begin, every
+// op (resolve_deferred), commit with the submit's fence. The back end tells per program serial which NVN stages it
+// has and, per stage, the storage buffers its shader writes: bits 0-15 c0 storage slots, 16-31 the compute stage's
+// uniform slots read as storage, NVN_PROGW_OTHER an address read elsewhere (a user uniform block).
+#define NVN_PROGW_OTHER (1ull << 32)
+extern uint32_t nvn_subw_align;   // vk_caps.c: storage buffers bind from their address rounded down to it (0: exact)
+int nvn_subw_on(void);
+void nvn_subw_begin(void);
+void nvn_subw_op(uint32_t op, const uint8_t *payload);
+void nvn_subw_commit(uint64_t fence);
+void nvn_progw_present(uint64_t serial, uint32_t stages);
+void nvn_progw_stage(uint64_t serial, int stage, uint64_t bits);
 extern volatile uint32_t *nvn_sub_event_val[64];
+// The submission's event ops (OP_SIGNAL_EVENT and OP_WAIT_EVENT) in op order, found by resolve_deferred's walk at
+// submit, so nvn_qorder.c follows the events without walking every op again; -1 when there were more than fit.
+#define NVN_SUB_EVOPS 256
+extern const uint8_t *nvn_sub_evop[NVN_SUB_EVOPS];
+extern int nvn_sub_nevop;
 int nvn_report_at_submit(void);   // MKW_REPORT_AT_SUBMIT (nvn_api_cmd.c)   // the submission being prepared (nvn_api_cmd.c)
 uint64_t nvn_submit_count(void);                           // QueueSubmitCommands calls so far
 const char *nvn_op_name(uint32_t op);                      // "DRAW_IDX", ...; "?" past OP_COUNT_

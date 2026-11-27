@@ -151,6 +151,7 @@ Tex *entry_of(const tex_t *t) {
         nvn_hm_put(&by_key, &k, e);
         tex_gen_bump(k.addr);
     }
+    if (e->pf) tex_pf_first_use(e, e->n_up);   // a lookup outside the slots (copies, vk_texture_get) uses it too
     if (e->released) e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump(k.addr);
     e->t = *t;
     return e;
@@ -258,12 +259,12 @@ void vk_texture_compute_written(int id) {
     // write-back paths (owned_dirty) never see it and physics reads a flat road while the GPU shows waves (#410).
     // As vk_texture_gpu_written above, resolved by slot: the dispatch binds by handle, not by tex_t.
     if (id < 0 || id >= (1 << 20)) return;
-    lock();
+    vk_texture_lock();   // by_id_locked needs tex then slots
     view_t v;
     int hv = 0;
     const VkTexImage *pub = vk_texture_by_id_locked(id, &v, &hv);
     if (pub) gpu_written_locked((Tex *)pub);   // pub is Tex's first member
-    unlock();
+    vk_texture_unlock();
 }
 
 void vk_texture_release(const tex_t *t) {

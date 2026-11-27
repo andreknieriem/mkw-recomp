@@ -68,14 +68,36 @@ void gfx_window_focus_changed(int in) {
 // A plugin's overlay covers the game (MkwPluginApi.focus_set(0, ..)), as the console's HOME menu does: the game hears
 // out of focus until the hold ends and is suspended if it lets the console do that (ov_system.c oe_hold_focus), and
 // the output is silent meanwhile (audio_mixer.c), with any MKW_BACKGROUND_MUTE.
-static volatile int32_t g_focus_hold;
-int gfx_window_focus_hold(int out, int suspend) {
-    out = out != 0;
-    if (plat_xchg32(&g_focus_hold, out) != out)
-        rt_log("gfx: a plugin %s", out ? "holds the game out of focus" : "gives the focus back to the window");
+// The pause key (core/hacks/pause.c) is a second hold of the same kind, one that always asks for the suspension, as an
+// emulator's pause: the game hears HOME, waits in its present and the audio renderer stops (audren.c), unless the game
+// asked to be only notified (online), when it runs on out of focus and silent, as behind the console's HOME menu. The
+// two holds add up: the plugin's ending keeps a pause, and the other way round. hold_lock orders the two callers.
+static volatile int32_t g_focus_hold, g_hold_suspend, g_paused;
+static PlatMutex hold_lock = PLAT_MUTEX_INIT;
+static int focus_hold_apply(void) {
+    int out = g_focus_hold || g_paused, suspend = g_paused || (g_focus_hold && g_hold_suspend);
     return oe_hold_focus(out, suspend);
 }
-int gfx_window_focus_held(void) { return g_focus_hold; }
+int gfx_window_focus_hold(int out, int suspend) {
+    out = out != 0;
+    plat_mutex_lock(&hold_lock);
+    if (plat_xchg32(&g_focus_hold, out) != out)
+        rt_log("gfx: a plugin %s", out ? "holds the game out of focus" : "gives the focus back to the window");
+    plat_xchg32(&g_hold_suspend, suspend != 0);
+    int r = focus_hold_apply();
+    plat_mutex_unlock(&hold_lock);
+    return r;
+}
+int gfx_window_pause(int on) {
+    on = on != 0;
+    plat_mutex_lock(&hold_lock);
+    plat_xchg32(&g_paused, on);
+    int r = focus_hold_apply();
+    plat_mutex_unlock(&hold_lock);
+    return r;
+}
+int gfx_window_paused(void) { return g_paused; }
+int gfx_window_focus_held(void) { return g_focus_hold || g_paused; }
 
 // The window was closed: the process ends with it, as in MNG, once a save Commit still running in the background is
 // done.
@@ -125,7 +147,9 @@ double vk_present_refresh_hz(void) { return __atomic_load_n(&g_rate_mhz, __ATOMI
 // went on for good. A thread of its own waits for each game frame's present (vkWaitForPresentKHR on its id) and
 // measures the time from vkQueuePresentKHR to the display; over 120 frames, a spread of half a refresh or more means
 // the flips straddle a vblank, and the pacer moves its phase by half a refresh (gfx_pace_nudge_take, nvn_api_obj.c).
-// Like the tick: only with frame generation asked for; MKW_PHASE_LOCK=1 (or nudge) forces it, =0 never.
+// Like the tick: only with frame generation asked for; MKW_PHASE_LOCK=1 (or nudge) forces it, =0 never. Never with
+// MKW_VK_PRESENT=immediate, which has no vblank to keep a phase against (clock_has_vblanks; MKW_IMMEDIATE_AT_TIME=0
+// keeps it there).
 static struct {
     PlatMutex m;
     PlatCond cv;
@@ -141,10 +165,31 @@ static struct {
     int vb_n;
 } PW = {.m = PLAT_MUTEX_INIT, .cv = PLAT_COND_INIT};
 
+// The clock needs display times that are vblanks. With MKW_VK_PRESENT=immediate the display takes each image as it
+// comes (a tear): the present wait returned 0.42 ms after the present (p50), so the clock learned the flips' own times,
+// half a refresh before its vblanks, and each present moved it 0.79 ms earlier at 60 Hz. The game's frame went out
+// every 15.89 ms and one in 22 a refresh later, at 32.56 ms: 4.4 % of the race frames, and 94 % of the game's frames
+// over 25 ms followed one (acq-169-60-1: frame generation auto at a fixed 60 fps on a 60 Hz display, so no made
+// frames; 25/11/2026). In a window too, composed by the desktop: the wait returned 0.45-3.3 ms after the present (p50
+// per 120 frames) and the clock's error was 3.5-7.7 ms, against whole refreshes and a half and 0.24-1.03 ms with FIFO
+// in a window or full screen (lat-win-imm-1, lat-win-fifo-1, lat-fs-fifo-1: Windows 10, NVIDIA). Immediate has no
+// vblank to keep a phase against: no clock there, and the flips go at their time, as without frame generation. In an
+// A/B over 10.5 min of races (vbi-169-60-2) the screen's intervals over 25 ms went from 4.21 % to 0.13 %, lower in all
+// 15 cycles, the GPU and the replay unchanged; with 2x at 30 fps over 6 min (vbi-169-30-1), from 1.76 % to 0.06 % of
+// the flips, lower in all 7. A compositor that still shows immediate presents at its vblanks (Wayland without
+// tearing) would give the clock vblanks: MKW_IMMEDIATE_AT_TIME=0 keeps it in immediate as before; "ab" switches it
+// with the MKW_AB blocks.
+static int clock_has_vblanks(void) {
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("IMMEDIATE_AT_TIME", "1");
+    return !RT_KNOB_ON(mode) || strcmp(gfx_window_present_mode(), "immediate") != 0;
+}
+
 // The time to call vkQueuePresentKHR for a flip shown at the first vblank whose call time is not before t: half a
 // refresh before that vblank, so the call's own jitter (the flip thread's wake-up, the queue) cannot move it into the
-// next or the last refresh. 0 while the vblank clock is unknown (no present wait yet).
+// next or the last refresh. 0 while the vblank clock is unknown (no present wait yet) or off (clock_has_vblanks).
 uint64_t vk_present_flip_time(uint64_t t) {
+    if (!clock_has_vblanks()) return 0;
     double hz = vk_present_refresh_hz();
     plat_mutex_lock(&PW.m);
     uint64_t vb = PW.vb_n >= 8 ? PW.vb : 0;
@@ -165,7 +210,18 @@ static int fg_pacing(const char *key) {
     return v && *v ? strcmp(v, "0") != 0 : vk_fg_wanted();
 }
 
-static int phase_lock_on(void) { return vk_ctx() && vk_ctx()->has_present_wait && fg_pacing("MKW_PHASE_LOCK"); }
+static int phase_lock_on(void) {
+    if (!vk_ctx() || !vk_ctx()->has_present_wait || !fg_pacing("MKW_PHASE_LOCK")) return 0;
+    if (clock_has_vblanks()) return 1;
+    static int told;   // MKW_PHASE_LOCK=1 (or nudge) asked for it: say why not, once
+    const char *v = told ? NULL : cfg_get("MKW_PHASE_LOCK");
+    if (v && *v) {   // (not "0": fg_pacing)
+        told = 1;
+        rt_log("gfx: MKW_PHASE_LOCK=%s: no vblank phase with MKW_VK_PRESENT=immediate, the flips go at their time "
+               "(MKW_IMMEDIATE_AT_TIME=0 keeps it)", v);
+    }
+    return 0;
+}
 
 uint64_t vk_present_game_id(uint64_t frame) { return phase_lock_on() ? frame : 0; }
 
@@ -451,6 +507,13 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     if ((int)got != logged) {
         logged = (int)got;
         rt_log("gfx: present mode %s%s (MKW_VK_PRESENT=%s)", name, got == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? " relaxed" : "", e);
+        if (got != want) {   // why not the one asked for: frame generation, or the surface does not offer it
+            char offered[128] = "";
+            for (uint32_t i = 0; i < n; i++)
+                snprintf(offered + strlen(offered), sizeof offered - strlen(offered), " %d", (int)m[i]);
+            rt_log("gfx: present mode: asked for %s, frame generation %s, the surface offers VkPresentModeKHR%s",
+                   e, vk_fg_wanted() ? "wanted" : "off", offered);
+        }
     }
     return got;
 }
@@ -605,10 +668,12 @@ static int create_swapchain(void) {
                    ext.height, cw, ch);
     }
     g_sc_n = MAX_IMAGES;
-    vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
+    VkResult gr = vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
+    if (gr != VK_SUCCESS && gr != VK_INCOMPLETE) rt_fatal("gfx: vkGetSwapchainImagesKHR failed (%d)", (int)gr);
     VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < g_sc_n; i++) {
-        vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
+        if (vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]) != VK_SUCCESS)
+            rt_fatal("gfx: no render-done semaphore for swapchain image %u", i);
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_sc_img[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
@@ -1153,15 +1218,16 @@ void gfx_window_start(void) {
 
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                                        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = c->gfx_family};
-        vkCreateCommandPool(c->device, &pci, NULL, &g_pool);
+        if (vkCreateCommandPool(c->device, &pci, NULL, &g_pool) != VK_SUCCESS) rt_fatal("gfx: no command pool for the frames");
         VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool,
                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = FRAMES};
-        vkAllocateCommandBuffers(c->device, &ai, g_cb);
+        if (vkAllocateCommandBuffers(c->device, &ai, g_cb) != VK_SUCCESS) rt_fatal("gfx: no command buffers for the frames");
         VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
         VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (int i = 0; i < FRAMES; i++) {
-            vkCreateFence(c->device, &fi, NULL, &g_fence[i]);
-            vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]);
+            if (vkCreateFence(c->device, &fi, NULL, &g_fence[i]) != VK_SUCCESS) rt_fatal("gfx: no fence for frame %d", i);
+            if (vkCreateSemaphore(c->device, &semi, NULL, &g_acquire[i]) != VK_SUCCESS)
+                rt_fatal("gfx: no acquire semaphore for frame %d", i);
         }
         g_frame = 0;
         g_started = 1;

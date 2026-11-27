@@ -2,7 +2,7 @@
 // merged into Switch npad button bits and stick axes. Button order follows libnx HidNpadButton (ISC). The key and pad
 // bindings are the tables in input_map.c (mkw.ini overrides them). The keyboard and the mouse come from the window
 // system's back end (input_wsys.h: input_sdl.c), which also owns the cursor capture.
-// Keys and their map: docs/controls.md.
+// Keys and their map: runtime/input/README.md.
 // The gamepad also rumbles (input_rumble) and, when it has a gyro and an accelerometer, feeds the six-axis sensor from a
 // thread of its own (input_motion_start). Every SDL call on the gamepad is made under `lock`.
 #include <math.h>
@@ -166,6 +166,110 @@ static int pad_is_open(SDL_JoystickID id) {
     return 0;
 }
 
+// Steam Input (#882; from totk-pc-recomp 2dbdcf9, MIT): a game Steam starts gets SDL_GAMECONTROLLER_IGNORE_DEVICES, the
+// vendor/product pairs of the controllers Steam reads itself, and sees Steam's virtual gamepads in their place. Those
+// have no motion sensors (on Windows they are plain "XInput Controller" pads), so a Steam Deck, a Steam Controller or a
+// DualSense under Steam Input gave no gyro. steam_reveal keeps the list and clears the hint so SDL lists those
+// controllers too; scan_pads never makes one a player (Steam's virtual pad already is, with Steam's remapping, and the
+// controller would play twice), and motion_source reads player 1's gyro and accelerometer from the first of them that
+// has both. Only player 1: nothing tells which hidden controller is behind which virtual pad.
+enum { STEAM_HIDDEN_MAX = 64 };
+static uint16_t steam_hidden[STEAM_HIDDEN_MAX][2];   // vendor, product
+static int steam_hidden_n;
+static SDL_Gamepad *motion_extra;    // the hidden controller opened for player 1's sensors only, NULL none
+static uint64_t next_motion_scan;
+
+// Before SDL_Init. The list is "0xVVVV/0xPPPP,..." (SDL's own format); the environment outranks a hint of normal
+// priority, so the empty one goes in with SDL_HINT_OVERRIDE.
+static void steam_reveal(void) {
+    const char *e = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+    if (!e || !*e) return;
+    for (const char *s = e; *s && steam_hidden_n < STEAM_HIDDEN_MAX;) {
+        unsigned v, p;
+        int used = 0;
+        if (sscanf(s, " %x/%x%n", &v, &p, &used) == 2 && used > 0) {
+            steam_hidden[steam_hidden_n][0] = (uint16_t)v;
+            steam_hidden[steam_hidden_n][1] = (uint16_t)p;
+            steam_hidden_n++;
+            s += used;
+        }
+        const char *c = strchr(s, ',');
+        if (!c) break;
+        s = c + 1;
+    }
+    if (!steam_hidden_n) return;
+    SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+    rt_log("input: Steam Input hides %d controller type(s); players stay on Steam's virtual gamepads, player 1's "
+           "motion is read from the controller itself", steam_hidden_n);
+}
+
+// The ids the device itself reports: SDL_GetGamepadVendorForID gives a Steam virtual pad the ids of the controller
+// behind it, which would make it look like one Steam hid; the GUID keeps the device's own.
+static void raw_ids(SDL_JoystickID id, uint16_t *v, uint16_t *p) {
+    SDL_GetJoystickGUIDInfo(SDL_GetGamepadGUIDForID(id), v, p, NULL, NULL);
+}
+
+static int steam_hidden_id(SDL_JoystickID id) {
+    uint16_t v, p;
+    raw_ids(id, &v, &p);
+    for (int i = 0; i < steam_hidden_n; i++)
+        if (steam_hidden[i][0] == v && steam_hidden[i][1] == p) return 1;
+    return 0;
+}
+
+// Steam's virtual gamepad as SDL sees it on Linux: Valve's vendor id with product 0x11ff in the device's own ids
+// (SDL_IsJoystickSteamVirtualGamepad is not public). On Windows it is an XInput pad with neither.
+static int steam_virtual(SDL_Gamepad *g) {
+    uint16_t v, p;
+    raw_ids(SDL_GetGamepadID(g), &v, &p);
+    return v == 0x28de && p == 0x11ff;
+}
+
+static int has_motion(SDL_Gamepad *g) {
+    return SDL_GamepadHasSensor(g, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(g, SDL_SENSOR_ACCEL);
+}
+
+// Under lock: the gamepad player 1's sensors are read from. Its own when it has a gyro and an accelerometer and is not
+// Steam's virtual pad (newer Steam clients give that one motion already corrected by Steam and gated by the layout), or
+// when Steam hid nothing; otherwise the first controller Steam hid that has both, looked for once a RESCAN_MS (one
+// without them is not opened again until it reconnects), and the pad's own while there is none.
+static SDL_Gamepad *motion_source(SDL_Gamepad *g) {
+    static SDL_JoystickID rejected[8];
+    if (motion_extra && !SDL_GamepadConnected(motion_extra)) {
+        rt_log("input: \"%s\" (motion only) disconnected", SDL_GetGamepadName(motion_extra));
+        SDL_CloseGamepad(motion_extra);
+        motion_extra = NULL;
+    }
+    if (!steam_hidden_n || (has_motion(g) && !steam_virtual(g))) {
+        if (motion_extra) { SDL_CloseGamepad(motion_extra); motion_extra = NULL; }
+        return g;
+    }
+    if (!motion_extra && plat_now_ns() / 1000000u >= next_motion_scan) {
+        next_motion_scan = plat_now_ns() / 1000000u + RESCAN_MS;
+        int n = 0;
+        SDL_JoystickID *ids = SDL_GetGamepads(&n);
+        for (int i = 0; ids && i < n && !motion_extra; i++) {
+            int seen = 0;
+            for (int r = 0; r < 8; r++) seen |= rejected[r] == ids[i];
+            if (seen || pad_is_open(ids[i]) || !steam_hidden_id(ids[i])) continue;
+            SDL_Gamepad *h = SDL_OpenGamepad(ids[i]);
+            if (h && has_motion(h)) {
+                motion_extra = h;
+                uint16_t v, p;
+                raw_ids(ids[i], &v, &p);
+                rt_log("input: player 1 motion from \"%s\" (%04x:%04x), the controller behind Steam Input's gamepad",
+                       SDL_GetGamepadName(h), v, p);
+            } else {
+                if (h) SDL_CloseGamepad(h);
+                memmove(rejected + 1, rejected, sizeof rejected - sizeof rejected[0]);
+                rejected[0] = ids[i];
+            }
+        }
+        SDL_free(ids);
+    }
+    return motion_extra ? motion_extra : g;
+}
+
 static void pad_adopt(void);
 
 // Player 1 has no gamepad any more: what the menu shows of it.
@@ -201,7 +305,7 @@ static void scan_pads(void) {
     const char *p2_cfg = cfg_get("MKW_PAD_P2");
     int pad_p2 = p2_cfg && atoi(p2_cfg) > 0;
     for (int i = 0; ids && i < n; i++) {
-        if (pad_is_open(ids[i])) continue;
+        if (pad_is_open(ids[i]) || steam_hidden_id(ids[i])) continue;   // Steam's virtual pad plays for it (#882)
         int p = pad_p2 ? 1 : 0;
         while (p < INPUT_MAX_PLAYERS && (p ? extra[p] != NULL : pad != NULL)) p++;
         if (p == INPUT_MAX_PLAYERS) break;
@@ -233,9 +337,11 @@ static void pad_adopt(void) {
                                                                                       : PAD_LABEL_NONE);
     }
     pad_layout = -1;
-    int motion = SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO) && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL);
-    rt_log("input: gamepad \"%s\" (%s, %s, east button %s)", SDL_GetGamepadName(pad), pad_rumble ? "rumble" : "no rumble",
-           motion ? "gyro and accelerometer" : "no motion sensors", pad_east_a ? "labelled A" : "not labelled A");
+    uint16_t rv, rp;
+    raw_ids(SDL_GetGamepadID(pad), &rv, &rp);
+    rt_log("input: gamepad \"%s\" %04x:%04x%s (%s, %s, east button %s)", SDL_GetGamepadName(pad), rv, rp,
+           steam_virtual(pad) ? " Steam Input" : "", pad_rumble ? "rumble" : "no rumble",
+           has_motion(pad) ? "gyro and accelerometer" : "no motion sensors", pad_east_a ? "labelled A" : "not labelled A");
     const char *set = cfg_get("MKW_STICK_DEADZONE");
     plat_xchg32(&pad_dz_shown, (int32_t)lroundf(dead_zone_for(pad, 0) * 1000));
     rt_log("input: stick dead zones %.1f %% left, %.1f %% right (%s)", dead_zone_for(pad, 0) * 100,
@@ -344,6 +450,7 @@ static void start(void) {
     const char *e = cfg_get("MKW_INPUT");
     if (e && !strcmp(e, "none")) { state = -1; rt_log("input: disabled (MKW_INPUT=none)"); return; }
     input_wheel_hint();
+    steam_reveal();
     if (!SDL_Init(SDL_INIT_GAMEPAD)) { state = -1; rt_log("input: SDL gamepad init failed (%s), keyboard only", SDL_GetError()); }
     else state = 1;
     if (state == 1) {
@@ -417,6 +524,43 @@ static int pad_read(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     return 1;
 }
 
+// The hacks' pairs on player 1's controller (input_hack_gate), under lock: the latches, the keys down at the last
+// poll and when that was.
+static int hack_latch[3];
+static volatile int32_t hack_keys;
+static uint64_t hack_seen_ns;
+
+static void hack_listening(int on[3]) {
+    const char *t = cfg_value("MKW_TURBO");
+    on[HACK_KEY_TURBO] = !strcmp(t, "hold") || !strcmp(t, "toggle");
+    on[HACK_KEY_FREEZE] = on[HACK_KEY_STEP] = cfg_bool("MKW_FREEZE_KEYS");
+}
+
+// `b` is the controller's own buttons, never the merged input: a keyboard key, a script or a recording mapped to Minus+ZR
+// does not fire a hack. With the menu open nothing listens: the latches clear and the menu keeps every button.
+static void hack_gate(uint64_t *b) {
+    int on[3] = {0, 0, 0};
+    if (!menu_is_open()) hack_listening(on);
+    plat_xchg32(&hack_keys, (int32_t)input_hack_gate(hack_latch, b, on));
+    hack_seen_ns = plat_now_ns();
+}
+
+// A frozen game (core/hacks/freeze.c) waits in its present and polls no more: after 100 ms without a poll the pad is
+// read here, so its pair can start the game again. The pad alone then: the keyboard has its F keys.
+int input_pad_hack(int which) {
+    if ((unsigned)which >= 3) return 0;
+    plat_mutex_lock(&lock);
+    if (state == 1 && plat_now_ns() - hack_seen_ns > 100000000ull) {
+        uint64_t b = 0;
+        int32_t sl[2], sr[2];
+        if (pad_read(&b, sl, sr)) hack_gate(&b);
+        else plat_xchg32(&hack_keys, 0), hack_seen_ns = plat_now_ns();
+    }
+    int down = (hack_keys >> which) & 1;
+    plat_mutex_unlock(&lock);
+    return down;
+}
+
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
     uint64_t b = 0;
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
@@ -428,7 +572,9 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
         int32_t pl[2] = {0, 0}, pr[2] = {0, 0};
         if (state == 1) {
             pad_read(&pb, pl, pr);
-            b = pb, sl[0] = pl[0], sl[1] = pl[1], sr[0] = pr[0], sr[1] = pr[1];
+            uint64_t pg = pb;   // the pad's buttons less a hack pair (input_hack_gate); pb stays whole for the icons below
+            hack_gate(&pg);
+            b = pg,sl[0] = pl[0], sl[1] = pl[1], sr[0] = pr[0], sr[1] = pr[1];
         }
         uint64_t kb = 0;
         if (ikb_foreground() && kbm_get()) {
@@ -453,6 +599,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             if (k[0] || k[1]) kb |= 1;
             pick(&sl[0], &sl[1], k[0], k[1]);
             input_map_stick(down, 1, k);
+            static InputKeyEcho echo;   // the camera keys that only follow the pad's left stick (#52)
+            input_key_echo(&echo, pl, k);
             pick(&sr[0], &sr[1], k[0], k[1]);
             mouse_camera(k);
             pick(&sr[0], &sr[1], k[0], k[1]);
@@ -507,18 +655,44 @@ void input_menu(int open) {
     ikb_cursor_update();
 }
 
-// 1 while flag (g_block, g_menu) blocks the game's input; state 2 ends at the first poll with nothing held.
-static int blocked(volatile int32_t *flag, uint64_t buttons) {
+// What one flag (g_block, g_menu) does to the game's input. State 1 (open): everything is zeroed, 1 returned. State 2
+// (closed, waiting for the release): only the buttons held at the first poll after the close stay ignored, each until it
+// is let go (and a stick whose direction is among them stays at rest), so the press that closed it does not reach the
+// game while a button or stick stuck down (a drifting stick, a virtual pad) cannot keep the other controls dead for
+// good (#582); the state ends when none is left. Returns 1 only while the whole input is blocked.
+typedef struct { uint64_t held; int armed; } wait_t;
+
+static int gate(volatile int32_t *flag, wait_t *w, uint64_t *buttons, int32_t axes[4]) {
     int32_t k = *flag;
-    return k && !(k == 2 && !buttons && plat_cas32(flag, 0, 2) == 2);
+    if (k != 2) {
+        w->armed = 0;
+        return k == 1;
+    }
+    if (!w->armed) w->held = *buttons, w->armed = 1;
+    else w->held &= *buttons;
+    if (!w->held) {
+        plat_cas32(flag, 0, 2);
+        w->armed = 0;
+        return 0;
+    }
+    *buttons &= ~w->held;
+    if (w->held & 0xfull << B_SL_LEFT) axes[0] = axes[1] = 0;
+    if (w->held & 0xfull << B_SR_LEFT) axes[2] = axes[3] = 0;
+    return 0;
 }
 
 void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
+    static wait_t text_wait, menu_wait;
     lat_input_read();   // MKW_LATENCY: the first read of each frame
     poll_merged(buttons, lx, ly, rx, ry);
-    int text = blocked(&g_block, *buttons), menu = blocked(&g_menu, *buttons);
-    if (!text && !menu) return;
-    *buttons = 0; *lx = *ly = *rx = *ry = 0;
+    int32_t axes[4] = {*lx, *ly, *rx, *ry};
+    int text = gate(&g_block, &text_wait, buttons, axes);
+    int menu = gate(&g_menu, &menu_wait, buttons, axes);
+    if (text || menu) {
+        *buttons = 0;
+        axes[0] = axes[1] = axes[2] = axes[3] = 0;
+    }
+    *lx = axes[0]; *ly = axes[1]; *rx = axes[2]; *ry = axes[3];
 }
 
 void input_poll_ui(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
@@ -764,6 +938,7 @@ static void motion_main(void *arg) {
         for (int p = 0; p < INPUT_MAX_PLAYERS; p++) {
             SDL_Gamepad *gp = p ? extra[p] : pad;
             if (!gp || !SDL_GamepadConnected(gp)) continue;
+            if (!p && input_motion_enabled()) gp = motion_source(gp);   // Steam Input: the controller behind it (#882)
             if (!updated) SDL_UpdateGamepads(), updated = 1;
             have[p] = sensors_ready(p, gp) && SDL_GetGamepadSensorData(gp, SDL_SENSOR_ACCEL, a[p], 3) &&
                       SDL_GetGamepadSensorData(gp, SDL_SENSOR_GYRO, g[p], 3);

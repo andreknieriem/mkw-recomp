@@ -27,6 +27,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "prof.h"
 #include "vk_reflex_frame.h"
 #include "vk_temporal.h"
 #include "vk.h"
@@ -35,7 +36,10 @@
 
 #define WEAK __attribute__((weak))
 
-typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value; } PresentJob;
+typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, posted; } PresentJob;
+// How long the replay's submissions waited in vk_present_drain, for the present thread's periodic line.
+static uint64_t drain_ns, drain_max_ns;
+static uint32_t drain_calls, drain_long;   // drain_long: waits over 0.5 ms
 
 static PlatMutex pl = PLAT_MUTEX_INIT;
 static PlatCond pcv = PLAT_COND_INIT;   // job queued, job taken, job submitted
@@ -77,7 +81,8 @@ static PlatCond fl_cv = PLAT_COND_INIT;
 static FlipJob fl_q[4];
 static int fl_head, fl_n, fl_images, fl_thread;   // fl_images: blitted images not flipped yet
 
-typedef struct { uint64_t first, step, previous; int clock; } FlipPace;
+// last: the flip before's call time (0: none); held: flip_pace_free held the next flip, a flag so it counts once
+typedef struct { uint64_t first, step, previous, last; int clock, held; } FlipPace;
 
 // The first call keeps the clock's old behavior because ready_slack waits at that exact time. Later pictures snap the
 // requested timestamp to the nearest predicted call: at 119.88 Hz, several hundred microseconds of live phase noise
@@ -90,24 +95,51 @@ static uint64_t flip_pace_clock(uint64_t t, int first) {
     return vk_present_flip_time(t > half ? t - half : 0);
 }
 
+// Without the vblank clock (not learned yet, MKW_FG_VBLANK=0, or MKW_VK_PRESENT=immediate, which shows each flip at
+// once: clock_has_vblanks, gfx_present.c) a picture goes at its requested time, but not within half a step of the
+// flip before it on this thread, the last game frame's included: on the clock each flip has a refresh of its own,
+// here a game frame flipped late was followed by the next one's first made frame at its time and shown for what was
+// left (review of the immediate change, 25/11/2026). A whole step would delay every later flip for good; half a step
+// lets a late flip show for at least that and the flips after it catch up by half a step each. In 6 min of races at
+// 30 fps with 2x in immediate it held 17 of 22632 flips: 11 after a late game frame, 5 where the A/B switched off the
+// clock (vbi-169-30-1).
+static uint64_t flip_pace_free(FlipPace *p, uint64_t ideal) {
+    uint64_t not_before = p->last ? p->last + p->step / 2 : 0;
+    if (ideal >= not_before) return ideal;
+    p->held = 1;
+    return not_before;
+}
+
 // The requested step, not one refresh, separates the pictures of one game frame. Each slot is placed from the same
 // start so fractional steps can alternate refresh gaps. If a slot is late or already used, advance to a future slot
 // so that mailbox does not replace a queued picture before its vblank.
 static uint64_t flip_pace_next(FlipPace *p, int k, uint64_t now, int first) {
     uint64_t ideal = p->first + (uint64_t)k * p->step;
-    if (!p->clock) return ideal;
+    if (!p->clock) return flip_pace_free(p, ideal);
     uint64_t at = flip_pace_clock(first && ideal < now ? now : ideal, first);
     if (at && !first && (at < now || at <= p->previous)) {
         uint64_t earliest = p->previous + 1;
         at = vk_present_flip_time(earliest < now ? now : earliest);
     }
-    if (!at) {   // the vblank clock is not ready, or the swapchain was renewed during the job
+    if (!at) {   // the vblank clock is not ready or off (immediate), or the swapchain was renewed during the job
         p->clock = 0;
-        return ideal;
+        return flip_pace_free(p, ideal);
     }
     if (first) p->first = at;
     p->previous = at;
     return at;
+}
+
+// Picture j of a job, its made frames first and the game's own last (j = nf - 1). Picture 0 keeps the first call's
+// flip, which ready_slack waited for (flip_main): asked for again, that slot had just passed and was taken, so it went
+// a refresh late. Every first made frame did (19 % of flips two refreshes apart, the game at 50 fps instead of 60 with
+// 2x; merged-fsr-display75 against old89aa-current-display75 and ab-fg, 16/11/2026), and so did the game frame of a
+// job of one picture (frame generation's first after a pause, a menu over the scene or a gap: no frame before it to
+// make one from), shown one refresh instead of two at 30 fps with 2x on 60 Hz. In menus with FIFO the flip thread
+// waited 17-30 ms for it, 0.7-16 ms at its slot (fg1main-old against fg1main-new and fg1-old against fg1-new,
+// 25/11/2026).
+static uint64_t flip_pace_picture(FlipPace *p, int j, uint64_t at0, uint64_t now) {
+    return j ? flip_pace_next(p, j, now, 0) : at0;
 }
 
 static void trace_present(uint64_t frame, uint64_t t1, uint64_t t0, uint64_t target, uint64_t queued, int made) {
@@ -124,6 +156,15 @@ static void trace_present(uint64_t frame, uint64_t t1, uint64_t t0, uint64_t tar
     last_queued = queued;
 }
 
+// MKW_TRACE=present on the flip thread: a line for each made frame too, with its call's distance to the flip before
+// it (made or the last game frame's) and how far past its target it went
+static void trace_made(uint64_t frame, int k, uint64_t t, uint64_t last, uint64_t target) {
+    if (rt_trace & RT_TRACE_PRESENT)
+        rt_log("present: made %d of frame %llu, %.3f ms after the last flip, %.3f ms past target", k,
+               (unsigned long long)frame, last ? (t - last) / 1e6 : 0.0,
+               target && t > target ? (t - target) / 1e6 : 0.0);
+}
+
 static void flip_main(void *arg) {
     (void)arg;
     plat_mutex_lock(&fl_m);
@@ -134,29 +175,34 @@ static void flip_main(void *arg) {
         uint64_t t0 = kern_now_ns();
         // On the vblank clock (gfx_present.c, from the presents' display times), each flip is half a refresh before
         // the first vblank that can carry its requested-step target. One refresh per flip was twice too fast for
-        // 60 -> 120 on a 240 Hz display and also queued a game frame's pictures back-to-back on 119.88 Hz.
+        // 60 -> 120 on a 240 Hz display and also queued a game frame's pictures back-to-back on 119.88 Hz. Without the
+        // clock each goes at its requested time, half a step after the flip before at the earliest (flip_pace_free).
         static int on_clock = -1;
+        static uint64_t last_flip;          // the last game frame's flip, for flip_pace_free
+        static unsigned jobs, flips, held;  // flip_pace_free's holds over 600 game frames
         if (on_clock < 0) on_clock = !(cfg_get("MKW_FG_VBLANK") && !strcmp(cfg_get("MKW_FG_VBLANK"), "0"));
-        FlipPace pace = {f.first, f.step, 0, on_clock};
-        uint64_t at = flip_pace_next(&pace, 0, t0, 1);
-        // The first flip's wait is ready_slack's (it also measures MKW_LOW_LATENCY's slack), so the late test below is
-        // for the flips after it: after that wait `at` has always just passed, and tested there it moved every first
-        // made frame a refresh late (19 % of flips two refreshes apart, the game at 50 fps instead of 60 with 2x;
-        // merged-fsr-display75 against old89aa-current-display75 and ab-fg, 16/11/2026).
-        frame_jit_slack(f.slot, ready_slack(at ? at : f.first, f.value));   // MKW_LOW_LATENCY (core/boot/frame_jit.c)
+        FlipPace pace = {.first = f.first, .step = f.step, .last = last_flip, .clock = on_clock};
+        uint64_t at0 = flip_pace_next(&pace, 0, t0, 1);
+        // The first picture's wait is ready_slack's (it also measures MKW_LOW_LATENCY's slack), so flip_pace_next's
+        // late test is for the pictures after it (flip_pace_picture)
+        frame_jit_slack(f.slot, ready_slack(at0 ? at0 : f.first, f.value));   // MKW_LOW_LATENCY (core/boot/frame_jit.c)
         for (int k = 1; k < f.nf; k++) {
-            if (k > 1) at = flip_pace_next(&pace, k - 1, kern_now_ns(), 0);
+            uint64_t at = flip_pace_picture(&pace, k - 1, at0, kern_now_ns());
             wait_until(at);
+            uint64_t tm = kern_now_ns();
             uint64_t rfx = vk_rfx_oob_present_start(f.frame);
             uint64_t id = vk_present_flip();
             vk_rfx_oob_present_end(rfx);
             vk_lat_flip(f.slot, k == 1, 0, id);   // MKW_LATENCY: a made frame
+            trace_made(f.frame, k, tm, pace.last, at);
+            pace.last = tm;
+            held += (unsigned)pace.held, pace.held = 0;
             plat_mutex_lock(&fl_m);
             fl_images--;
             plat_cond_broadcast(&fl_cv);
             plat_mutex_unlock(&fl_m);
         }
-        uint64_t target = flip_pace_next(&pace, f.nf - 1, kern_now_ns(), 0);
+        uint64_t target = flip_pace_picture(&pace, f.nf - 1, at0, kern_now_ns());
         wait_until(target);
         uint64_t t1 = kern_now_ns();
         uint64_t pid = vk_rfx_present_start(f.frame);   // Reflex: the game frame's present carries its id
@@ -164,6 +210,13 @@ static void flip_main(void *arg) {
         vk_lat_flip(f.slot, f.nf <= 1, 1, vk_present_flip_id(pid));   // MKW_LATENCY: the game's own picture
         vk_rfx_present_end(pid);
         trace_present(f.frame, t1, t0, target, f.queued, f.nf - 1);
+        last_flip = t1;
+        flips += (unsigned)f.nf, held += (unsigned)pace.held;
+        if (++jobs == 600) {
+            if (held)
+                rt_log("present: %u of %u flips held half a step after the flip before (no vblank clock)", held, flips);
+            jobs = flips = held = 0;
+        }
         plat_mutex_lock(&fl_m);
         fl_images--;
         fl_head = (fl_head + 1) % 4, fl_n--;
@@ -215,12 +268,24 @@ static void present_main(void *arg) {
         if (!nf) vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
         {   // how long each present job held the replay's next submission (vk_present_drain): frame generation, blits
-            static double fg_sum, bl_sum, mx;
+            static double fg_sum, bl_sum, mx, wk_sum, wk_mx;
             static unsigned cnt;
             uint64_t b2 = kern_now_ns();
             fg_sum += (b1 - b0) / 1e6, bl_sum += (b2 - b1) / 1e6, cnt++;
             if ((b2 - b0) / 1e6 > mx) mx = (b2 - b0) / 1e6;
+            // how late this thread took the job (it sleeps until one comes: the time to wake it is time the replay's
+            // next submission waits too), and how long those submissions waited
+            wk_sum += (b0 - j.posted) / 1e6;
+            if ((b0 - j.posted) / 1e6 > wk_mx) wk_mx = (b0 - j.posted) / 1e6;
             if (cnt == 600) {
+                uint32_t dc = __atomic_exchange_n(&drain_calls, 0, __ATOMIC_RELAXED);
+                rt_log("present: job taken %.2f ms after it was queued (max %.2f), busy %.2f ms (max %.2f); the replay "
+                       "waited for it %.2f ms per present, %u of %u waits over 0.5 ms, max %.2f",
+                       wk_sum / cnt, wk_mx, (fg_sum + bl_sum) / cnt, mx,
+                       __atomic_exchange_n(&drain_ns, 0, __ATOMIC_RELAXED) / 1e6 / cnt,
+                       (unsigned)__atomic_exchange_n(&drain_long, 0, __ATOMIC_RELAXED), (unsigned)dc,
+                       __atomic_exchange_n(&drain_max_ns, 0, __ATOMIC_RELAXED) / 1e6);
+                wk_sum = wk_mx = 0;
                 if (nf) rt_log("present: busy per game frame %.2f ms (frame generation %.2f, blits and submit %.2f), max %.2f",
                                (fg_sum + bl_sum) / cnt, fg_sum / cnt, bl_sum / cnt, mx);
                 fg_sum = bl_sum = mx = 0, cnt = 0;
@@ -261,7 +326,8 @@ static void present_main(void *arg) {
         }
         uint64_t target = nf ? first + (uint64_t)(nf - 1) * step : j.at;
         // the game's frame alone: half a refresh before a vblank on the vblank clock (gfx_present.c), so with the tick
-        // locked to the display its phase cannot sit on a vblank for the session (MKW_FG_VBLANK=0: at its time)
+        // locked to the display its phase cannot sit on a vblank for the session (MKW_FG_VBLANK=0, or immediate, which
+        // has no vblank, unless MKW_IMMEDIATE_AT_TIME=0: at its time)
         static int clock_on = -1;
         if (clock_on < 0) clock_on = !(cfg_get("MKW_FG_VBLANK") && !strcmp(cfg_get("MKW_FG_VBLANK"), "0"));
         if (!nf && clock_on && vk_fg_wanted()) {   // (without frame generation, at its time as in main)
@@ -293,8 +359,16 @@ static void present_main(void *arg) {
 void vk_present_drain(void) {
     uint64_t p0 = perf_begin();
     plat_mutex_lock(&pl);
+    uint64_t t0 = pending || busy ? kern_now_ns() : 0;
     while (pending || busy) plat_cond_wait(&pcv, &pl);
     plat_mutex_unlock(&pl);
+    if (t0) {
+        uint64_t d = kern_now_ns() - t0;
+        __atomic_fetch_add(&drain_ns, d, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&drain_calls, 1, __ATOMIC_RELAXED);
+        if (d > 500000) __atomic_fetch_add(&drain_long, 1, __ATOMIC_RELAXED);
+        if (d > __atomic_load_n(&drain_max_ns, __ATOMIC_RELAXED)) __atomic_store_n(&drain_max_ns, d, __ATOMIC_RELAXED);
+    }
     perf_end(PERF_DRAIN, p0);
 }
 
@@ -341,6 +415,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     if (!present_thread && !(present_thread = plat_thread_new(present_main, NULL, "vk present")))
         rt_fatal("vk: cannot start the present thread");
     while (pending) plat_cond_wait(&pcv, &pl);   // one present in waiting at most
+    j.posted = kern_now_ns();
     job = j;
     pending = 1;
     plat_cond_broadcast(&pcv);
@@ -566,7 +641,9 @@ static void replay_main(void *arg) {
     plat_mutex_lock(&rl);
     for (;;) {
         int64_t w0 = vk_tl_on() > 0 ? (int64_t)plat_now_ns() : 0;
+        uint64_t i0 = cpuctr_on() && !rq_n ? kern_now_ns() : 0;
         while (!rq_n) plat_cond_wait(&rcv, &rl);
+        if (i0) cpuctr_add(CPUCTR_REPLAY_OUT, CPUCTR_WAIT, kern_now_ns() - i0);   // MKW_CPU_COUNTERS: no work
         int64_t w1 = w0 ? (int64_t)plat_now_ns() : 0;
         if (w0) vk_tl_replay_time(VK_TL_IDLE, w1 - w0);
         ReplayItem it = rq[rq_head];
@@ -575,8 +652,15 @@ static void replay_main(void *arg) {
         r_busy = 1;
         plat_cond_broadcast(&rcv);
         plat_mutex_unlock(&rl);
+        // The number recording copies are freed by (r_submit_done): the item's own place in the queue. A held one takes
+        // the number of the later submission it waited for, whose own item is still queued behind it: counted as done
+        // by that number, its copies were freed while the replay was yet to read them (sim2-ahead-chk2: with the game a
+        // frame ahead, "corrupt command record" in a copy last used by the submission the counter already showed).
+        uint64_t done_no = it.submit_no;
         if (it.kind == RI_SUBMIT && it.held) {
+            uint64_t h0 = cpuctr_on() ? kern_now_ns() : 0;
             held_wait(it.held);
+            if (h0) cpuctr_add(CPUCTR_REPLAY_OUT, CPUCTR_HELD, kern_now_ns() - h0);
             it.h = it.held->h, it.n = it.held->n;
             if (it.held->submit_no > it.submit_no) it.submit_no = it.held->submit_no;   // it holds work submitted since
             free(it.held);
@@ -607,6 +691,7 @@ static void replay_main(void *arg) {
             replay_core();
             vk_pstate_frame();
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
+            vk_tex_timing_frame(frame);
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
             vk_tl_present(it.value, frame);
         }
@@ -615,7 +700,7 @@ static void replay_main(void *arg) {
         plat_mutex_lock(&rl);
         // Only presents count: a release counted as one let the frame bound (vk_be_present) pass while the replay was
         // still a frame or more behind (a frame queues up to a few hundred releases).
-        if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
+        if (it.kind == RI_SUBMIT) r_submit_done = done_no;
         else if (it.kind == RI_PRESENT) r_presents_done++;
         r_busy = 0;
         plat_cond_broadcast(&rcv);
@@ -821,6 +906,8 @@ static int reg_late(void) {
 }
 static void vk_be_texture_register(int id, const tex_t *t, const view_t *v) {
     vk_sync_start();
+    vk_tex_reg_note(id);
+    vk_tex_prefetch_note(t);   // made and uploaded ahead on its own thread (MKW_TEX_PREFETCH)
     if (!reg_queued()) {
         vk_texture_register(id, t, v);
         return;

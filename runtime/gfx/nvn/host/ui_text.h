@@ -43,6 +43,7 @@ typedef enum {
     UI_MENU_REFLEX_BOOST,
     UI_MENU_TEMPORAL, UI_MENU_TEMPORAL_DESC,     // values: off (the game's own), DLSS, FSR 3.1
     UI_MENU_NOT_AVAILABLE,                       // note under the upscaler, frame generation engine and Reflex rows
+    UI_MENU_VRAM_FULL,                           // note under the internal resolution: the GPU's memory is full
     UI_MENU_LIB_FETCHING,                        // the same rows while their library downloads: %s name, %d percent
     UI_MENU_LIB_FAILED,                          // the download failed: %s name, %s libs.py's message
     UI_MENU_LIB_READY,                           // downloaded by this run: %s name
@@ -79,6 +80,7 @@ typedef enum {
     UI_MENU_TURBO_SPEED_DESC, UI_MENU_SKIP_MOVIES, UI_MENU_SKIP_MOVIES_DESC, UI_MENU_SEED, UI_MENU_SEED_DESC,
     UI_MENU_UNLOCK_ALL, UI_MENU_UNLOCK_ALL_DESC, UI_MENU_QUICK_RACE, UI_MENU_QUICK_RACE_DESC, UI_MENU_QUICK_RACE_TT,
     UI_MENU_QUICK_RACE_GP, UI_MENU_QUICK_RACE_FREE, UI_MENU_FREEZE_KEYS, UI_MENU_FREEZE_KEYS_DESC,
+    UI_MENU_HACK_PAD, UI_MENU_HACK_PAD_DESC, UI_MENU_HACK_PAD_MINUS, UI_MENU_HACK_PAD_LSTICK,
     UI_MENU_CLASSIC_GP, UI_MENU_CLASSIC_GP_DESC, UI_MENU_CLASSIC_VS, UI_MENU_CLASSIC_VS_DESC,
 
     // Game
@@ -89,7 +91,7 @@ typedef enum {
     // Sound
     UI_MENU_VOLUME, UI_MENU_VOLUME_DESC,
     UI_MENU_SPEAKERS, UI_MENU_SPEAKERS_DESC, UI_MENU_SPEAKERS_STEREO, UI_MENU_SPEAKERS_51,   // and UI_MENU_FPS_AUTO
-    UI_MENU_BACKGROUND_MUTE, UI_MENU_BACKGROUND_MUTE_DESC,
+    UI_MENU_BACKGROUND_MUTE, UI_MENU_BACKGROUND_MUTE_DESC, UI_MENU_MUTE, UI_MENU_MUTE_DESC,
 
     // Controls
     UI_MENU_MOTION, UI_MENU_MOTION_DESC,
@@ -104,6 +106,7 @@ typedef enum {
     UI_MENU_STICK_DEADZONE, UI_MENU_STICK_DEADZONE_DESC,
     UI_MENU_SWITCH2, UI_MENU_SWITCH2_DESC,
     UI_MENU_DSU, UI_MENU_DSU_DESC,   // Cemuhook / DSU motion (input/dsu.c)
+    UI_MENU_JOYCON_COMBINE, UI_MENU_JOYCON_COMBINE_DESC,   // MKW_JOYCON_COMBINE (gfx_window_sdl.c), at the next start
     UI_MENU_BUTTON_ICONS, UI_MENU_BUTTON_ICONS_DESC, UI_MENU_ICONS_NINTENDO, UI_MENU_ICONS_XBOX,
     UI_MENU_ICONS_PLAYSTATION, UI_MENU_ICONS_KEYBOARD, UI_MENU_ICONS_IN_USE,   // "in use: %s"
     UI_MENU_MENU_SHORTCUT, UI_MENU_MENU_SHORTCUT_DESC, UI_MENU_SHORTCUT_MINUS_PLUS, UI_MENU_SHORTCUT_GUIDE,
@@ -131,11 +134,11 @@ typedef enum {
     UI_BIND_A, UI_BIND_B, UI_BIND_X, UI_BIND_Y, UI_BIND_LCLICK, UI_BIND_RCLICK, UI_BIND_L, UI_BIND_R, UI_BIND_ZL,
     UI_BIND_ZR, UI_BIND_PLUS, UI_BIND_MINUS, UI_BIND_LEFT, UI_BIND_UP, UI_BIND_RIGHT, UI_BIND_DOWN,
     UI_BIND_LSTICK_LEFT, UI_BIND_LSTICK_UP, UI_BIND_LSTICK_RIGHT, UI_BIND_LSTICK_DOWN,
-    UI_BIND_RSTICK_LEFT, UI_BIND_RSTICK_UP, UI_BIND_RSTICK_RIGHT, UI_BIND_RSTICK_DOWN,
+    UI_BIND_RSTICK_LEFT, UI_BIND_RSTICK_UP, UI_BIND_RSTICK_RIGHT, UI_BIND_RSTICK_DOWN, UI_BIND_MUTE,
     // what an action does in the world, in action order up to Minus
     UI_BIND_DESC_A, UI_BIND_DESC_B, UI_BIND_DESC_X, UI_BIND_DESC_Y, UI_BIND_DESC_LCLICK, UI_BIND_DESC_RCLICK,
     UI_BIND_DESC_L, UI_BIND_DESC_R, UI_BIND_DESC_ZL, UI_BIND_DESC_ZR, UI_BIND_DESC_PLUS, UI_BIND_DESC_MINUS,
-    UI_BIND_DESC_DPAD, UI_BIND_DESC_MOVE, UI_BIND_DESC_CAMERA,
+    UI_BIND_DESC_DPAD, UI_BIND_DESC_MOVE, UI_BIND_DESC_CAMERA, UI_BIND_DESC_MUTE,
     // key names, in key id order KEY_SPACE .. KEY_PAGEDOWN (letters, digits, F keys and punctuation show as themselves)
     UI_KEY_SPACE, UI_KEY_TAB, UI_KEY_LSHIFT, UI_KEY_LCTRL, UI_KEY_UP, UI_KEY_DOWN, UI_KEY_LEFT, UI_KEY_RIGHT,
     UI_KEY_MOUSE_L, UI_KEY_MOUSE_R, UI_KEY_MOUSE_M, UI_KEY_MOUSE_X1, UI_KEY_MOUSE_X2,
@@ -160,7 +163,9 @@ typedef enum {
     UI_MENU_LANGNAME_TR, UI_MENU_LANGNAME_UK,
     // game language added by update 1.7.0 (Polish came in 1.5.0): offered when the RomFS ships its Mals folder
     UI_MENU_LANGNAME_TH,
-    UI_MENU_LANGNAME_LAST = UI_MENU_LANGNAME_TH,
+    // menu languages the game does not ship (its texts rebuilt over the English)
+    UI_MENU_LANGNAME_VI, UI_MENU_LANGNAME_ID, UI_MENU_LANGNAME_AR, UI_MENU_LANGNAME_HI,
+    UI_MENU_LANGNAME_LAST = UI_MENU_LANGNAME_HI,
 
     // Advanced
     UI_MENU_ADV_WARNING,
@@ -296,14 +301,18 @@ typedef enum {
     // HELP what to install (HELP_WIN on Windows, where Mesa and the Linux releases mean nothing)
     UI_LAUNCH_GPU_NONE, UI_LAUNCH_GPU_OLD, UI_LAUNCH_GPU_EXT, UI_LAUNCH_GPU_QUEUE, UI_LAUNCH_GPU_SKIPPED,
     UI_LAUNCH_GPU_SOFTWARE, UI_LAUNCH_GPU_NO_DRIVER, UI_LAUNCH_GPU_HELP, UI_LAUNCH_GPU_HELP_WIN,
-    UI_MENU_LAST_ID = UI_LAUNCH_GPU_HELP_WIN,
+    // the start screen's own file browser (launcher_browse.cpp): pick the folder shown, a folder with nothing to show,
+    // one that cannot be listed
+    UI_BROWSE_USE, UI_BROWSE_EMPTY, UI_BROWSE_UNREADABLE,
+    UI_MENU_LAST_ID = UI_BROWSE_UNREADABLE,
     UI_TEXT_COUNT
 } UiTextId;
 
 // UTF-8 text for id in the language of ov_language(); English when the catalog has no row for that language.
 const char *ui_text(UiTextId id);
 // The same for an explicit catalog language ("en", "ja", "fr", "de", "it", "es", "nl", "pt", "pt-BR", "ru",
-// "zh-Hans", "zh-Hant", "ko", "es-419", "ca", "gl", "eu", "pl", "tr", "uk", "th"); an empty entry gives the English text.
+// "zh-Hans", "zh-Hant", "ko", "es-419", "ca", "gl", "eu", "pl", "tr", "uk", "th", "vi", "id", "ar",
+// "hi"); an empty entry gives the English text.
 const char *ui_text_in(const char *lang, UiTextId id);
 // 1 when the row of lang has its own text for id (no fallback to English), for the probe.
 int ui_text_defined(const char *lang, UiTextId id);

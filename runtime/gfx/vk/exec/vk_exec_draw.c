@@ -123,6 +123,9 @@ int find_stage(const prog_t *p, int nvn_stage, const uint8_t **ctl, const uint8_
             int st = nvn2_program_stage(c, data);
             if (st >= 0 && st < 8 && m->idx[st] < 0) m->idx[st] = (int8_t)i, m->len[st] = nvn2_program_length(c, data);
         }
+        uint32_t present = 0;
+        for (int s = 0; s < 8; s++) present |= (uint32_t)(m->idx[s] >= 0) << s;
+        nvn_progw_present(p->serial, present);   // MKW_EARLY_SUBMASK (nvn_subw.c)
     }
     int i = m->idx[nvn_stage];
     if (i < 0) return 0;
@@ -174,6 +177,7 @@ static const GfxShader *cached_shader(VkExec *ex, int st, const uint8_t *ctl, co
         }
     }
     const GfxShader *s = gfx_shader_get(ctl, code, &a);
+    if (serial) nvn_progw_stage(serial, st, s ? vk_exec_ssbo_wbits(s, st) : 0);   // MKW_EARLY_SUBMASK (nvn_subw.c)
     if (!s) warn_once(W_SHADER, "a stage %d shader of program %llu has no prepared SPIR-V: draws with it are skipped", st,
                       (unsigned long long)serial);
     // in front, the least recently used way drops out. A program without prepared SPIR-V is kept too (s NULL): each of
@@ -610,12 +614,18 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
     static int sh_runs, sh_nmaps, sh_prev_maps;
     static _Thread_local int sh_was;
     static const void *sh_maps[8];
+    static int qo_few;   // same sticky view census for MKW_QUEUE_WAITS=auto
     static int sh_many, sh_few;   // auto: 3+ views seen (sticky), and frames since with 1 to auto_runs-1 views
     int sh_any = is_shadow || __atomic_load_n(&sh_frame, __ATOMIC_RELAXED) != vk_exec_presented;
     if (sh_any) plat_mutex_lock(&sh_lock);
     if (sh_any && vk_exec_presented != sh_frame) {   // a new frame: the last one's counts decide this one
         if (sh_frame) {
             sh_prev_maps = sh_nmaps;
+            if (sh_nmaps > 1) qo_few = 0, nvn_qorder_views(sh_nmaps);
+            else if (sh_nmaps == 1 && ++qo_few >= 60) {
+                qo_few = 60;
+                nvn_qorder_views(1);
+            }
             // A frame with fewer views (a camera cut, a frame that does not redraw the map) must not draw the shadows
             // for one frame between frames without them: a flicker. Back to drawing them only after 60 frames in a
             // row with 1 or 2; frames without any leave it as it is.
@@ -648,7 +658,11 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
         if (!sh_was) sh_runs++;
         int k = 0;
         while (k < sh_nmaps && sh_maps[k] != (const void *)ex->rt.depth) k++;
-        if (k == sh_nmaps && sh_nmaps < 8) sh_maps[sh_nmaps++] = ex->rt.depth;
+        if (k == sh_nmaps && sh_nmaps < 8) {
+            sh_maps[sh_nmaps++] = ex->rt.depth;
+            // Publish a second view as soon as observed, including before the next present.
+            if (sh_nmaps > 1) qo_few = 0, nvn_qorder_views(sh_nmaps);
+        }
     }
     int many = sh_many;
     if (sh_any) plat_mutex_unlock(&sh_lock);

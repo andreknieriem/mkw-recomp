@@ -7,6 +7,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "input.h"
 #include "input_map.h"
 
 #define STICK_MAX 32767
@@ -21,7 +22,7 @@
     {KEY_Q, B_L}, {KEY_R, B_R}, \
     {KEY_LCTRL, B_STICK_L}, {KEY_C, B_STICK_R}, \
     {KEY_1, B_LEFT}, {KEY_2, B_UP}, {KEY_3, B_RIGHT}, {KEY_4, B_DOWN}, \
-    {KEY_TAB, B_PLUS}, {KEY_M, B_MINUS}
+    {KEY_TAB, B_PLUS}, {KEY_M, B_MINUS}, {KEY_BACKSLASH, B_MUTE}
 
 // By position: south is Switch B, east A, west Y, north X (Nintendo layout); the Xbox layout swaps A with B and X with Y
 // (south A, as the Xbox labels; cross A on a PlayStation pad). The triggers are ZL and ZR.
@@ -32,7 +33,7 @@
     {PAD_ZR, B_ZR}
 #define NINTENDO_PADS DEFAULT_PADS(B_B, B_A, B_Y, B_X)
 #define XBOX_PADS DEFAULT_PADS(B_A, B_B, B_X, B_Y)
-enum { DEFAULT_KEY_COUNT = 29, DEFAULT_PAD_COUNT = 16 };
+enum { DEFAULT_KEY_COUNT = 30, DEFAULT_PAD_COUNT = 16 };
 _Static_assert(sizeof (Binding[]){DEFAULT_KEYS} / sizeof (Binding) == DEFAULT_KEY_COUNT, "DEFAULT_KEY_COUNT");
 
 static const InputMap defaults = {{DEFAULT_KEYS}, DEFAULT_KEY_COUNT, {{NINTENDO_PADS}, {XBOX_PADS}},
@@ -42,7 +43,7 @@ InputMap input_map = {{DEFAULT_KEYS}, DEFAULT_KEY_COUNT, {{NINTENDO_PADS}, {XBOX
 
 static const char *const action_names[ACTION_COUNT] = {
     "A", "B", "X", "Y", "LCLICK", "RCLICK", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN",
-    "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN"};
+    "LSTICK_LEFT", "LSTICK_UP", "LSTICK_RIGHT", "LSTICK_DOWN", "RSTICK_LEFT", "RSTICK_UP", "RSTICK_RIGHT", "RSTICK_DOWN", "MUTE"};
 static const char *const pad_names[PAD_COUNT] = {
     NULL, "south", "east", "west", "north", "lstick", "rstick", "l", "r", "start", "back",
     "dpad_left", "dpad_up", "dpad_right", "dpad_down", "zl", "zr"};
@@ -315,6 +316,16 @@ void input_map_stick(const uint8_t down[KEY_COUNT], int stick, int32_t out[2]) {
     out[1] = dy * m;
 }
 
+void input_key_echo(InputKeyEcho *echo, const int32_t pad_l[2], int32_t key[2]) {
+    for (int a = 0; a < 2; a++) {
+        int8_t s = (int8_t)((key[a] > 0) - (key[a] < 0));
+        // #52's recordings: the arrow went down with the left stick at 44-100 % of its travel that way
+        if (s != echo->prev[a]) echo->drop[a] = s && (int64_t)pad_l[a] * s > STICK_MAX / 4 ? s : 0;
+        echo->prev[a] = s;
+        if (s && s == echo->drop[a]) key[a] = 0;
+    }
+}
+
 void input_mouse_stick(int32_t dx, int32_t dy, double dt_s, float sens, int32_t out[2]) {
     out[0] = out[1] = 0;
     if (!(dt_s > 0) || !(sens > 0)) return;
@@ -364,6 +375,34 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
         sticks[0] = sticks[1] = sticks[2] = sticks[3] = 0;
     }
     return edge;
+}
+
+// The hacks' controller shortcuts (MKW_HACK_PAD), for a player without a keyboard (Steam's Gaming Mode): the modifier
+// (Minus, or the left stick click) held with ZR is F2 (turbo), with ZL F3 (freeze), with R F4 (one more frame), each
+// only while its hack listens (on[i]): with the hacks off the game gets every pair as before. A pair latches when both
+// buttons are down and stays latched until both are up; while it is latched the game sees neither button, so letting go
+// of one first leaks nothing, and the modifier alone, before its partner, reaches the game as the menu's Minus does.
+// A key is down while its pair is latched and its second button is held: with the modifier kept down, each new press
+// of R lets one more frame through. latch[] is the caller's memory; returns the HACK_KEY_* bits down.
+uint32_t input_hack_gate(int latch[3], uint64_t *buttons, const int on[3]) {
+    static const int second[3] = {[HACK_KEY_TURBO] = B_ZR, [HACK_KEY_FREEZE] = B_ZL, [HACK_KEY_STEP] = B_R};
+    const char *m = cfg_value("MKW_HACK_PAD");
+    uint64_t mod = !strcmp(m, "minus") ? 1ull << B_MINUS : !strcmp(m, "lstick") ? 1ull << B_STICK_L : 0;
+    uint64_t raw = *buttons;   // every pair is judged on what the pad holds, not on what an earlier pair took
+    uint32_t keys = 0;
+    for (int i = 0; i < 3; i++) {
+        uint64_t bit = 1ull << second[i];
+        if (!mod || !on[i]) {
+            latch[i] = 0;
+            continue;
+        }
+        if (latch[i]) latch[i] = (raw & (mod | bit)) != 0;
+        else latch[i] = (raw & mod) && (raw & bit);
+        if (!latch[i]) continue;
+        *buttons &= ~(mod | bit);
+        if (raw & bit) keys |= 1u << i;
+    }
+    return keys;
 }
 
 // Both stick clicks held together step the performance overlay as F10 does (a gamepad has no F10: the Steam Deck in

@@ -18,6 +18,7 @@
 #include <unistd.h>
 #endif
 
+#include "ui/launcher/launcher_proc.h"
 #include "ui/launcher/launcher_update.h"
 #include "ui/launcher/launcher_setup.h"
 
@@ -178,7 +179,7 @@ static int SDLCALL reader(void *) {
         on_line(line);
     }
     int code = -1;
-    SDL_WaitProcess(g_proc, true, &code);
+    proc_wait(g_proc, true, &code);
     SDL_DestroyProcess(g_proc);
     bool prepare = false;
     char mark[1300], tag[96], path[1200];
@@ -215,7 +216,7 @@ static int SDLCALL reader(void *) {
 
 static bool spawn(const char *const *args, bool preparing) {
     g_preparing = preparing;
-    g_proc = SDL_CreateProcess(args, true);
+    g_proc = proc_spawn(args, true);
     if (!g_proc) {
         rt_log("update: cannot start %s: %s", args[0], SDL_GetError());
         return false;
@@ -224,7 +225,13 @@ static bool spawn(const char *const *args, bool preparing) {
     return true;
 }
 
+bool updates_managed_externally(void) {
+    const char *launcher = SDL_getenv("RECOMPLAUNCHER");
+    return launcher && !strcmp(launcher, "1");
+}
+
 void update_check_start(const char *exe_dir, bool manual) {
+    if (updates_managed_externally()) return;
     if (!manual && !cfg_bool("MKW_UPDATE_CHECK")) return;
     if (!g_lock) g_lock = SDL_CreateMutex();
     SDL_LockMutex(g_lock);
@@ -418,6 +425,7 @@ int update_apply(const char *exe_dir) {
 }
 
 int update_previous(const char *exe_dir, char *tag, unsigned cap) {
+    if (updates_managed_externally()) return 0;
     char p[1200];
 #ifdef _WIN32
     snprintf(p, sizeof p, "%s/update-previous/version", exe_dir);
@@ -477,7 +485,7 @@ void update_relaunch(const char *exe_dir) {
     char exe[1200];
     snprintf(exe, sizeof exe, "%s/mkw.exe", exe_dir);
     const char *args[] = {exe, nullptr};
-    SDL_Process *p = SDL_CreateProcess(args, false);
+    SDL_Process *p = proc_spawn(args, false);
     if (!p) rt_log("update: cannot start %s: %s", exe, SDL_GetError());
     else SDL_DestroyProcess(p);   // it keeps running: only our handle goes
 #else
@@ -491,6 +499,7 @@ void update_relaunch(const char *exe_dir) {
 }
 
 int update_just_installed(const char *exe_dir, char *tag, unsigned cap) {
+    if (updates_managed_externally()) return 0;
     char p[1200];
     snprintf(p, sizeof p, "%s/update-done", exe_dir);
     char replaced[96];   // the version the update replaced: its *.old files are kept for Undo
@@ -500,7 +509,7 @@ int update_just_installed(const char *exe_dir, char *tag, unsigned cap) {
     if (find_tools(exe_dir, python, script, sizeof python)) {   // the *.old files: nobody waits for it
         const char *args[] = {python, "-I",   script, "clean", "--game", exe_dir, replaced[0] ? "--previous" : nullptr,
                               replaced, nullptr};
-        SDL_Process *c = SDL_CreateProcess(args, false);
+        SDL_Process *c = proc_spawn(args, false);
         if (c) SDL_DestroyProcess(c);
     }
     rt_log("update: %s installed by the previous run", tag);

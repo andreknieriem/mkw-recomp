@@ -1,7 +1,8 @@
 // Vulkan textures of the graphics layer: a VkImage cache keyed by storage
 // GPU address plus descriptor, uploads through staging buffers with block-linear deswizzle and ASTC decode (vk_astc.c),
 // re-uploads when page write generations (vk_memory.c) show the storage written, ReadTexels / WriteTexels, the texture
-// and sampler descriptor slots, and VkSamplers. The cache state lives here; the parts, sharing vk_tex_internal.h:
+// and sampler descriptor slots, and VkSamplers. Image-cache state lives here under tex_lock; slot tables under
+// slots_lock (vk_tex_slots.c). Lock order: tex_lock → slots_lock → view_lock. The parts, sharing vk_tex_internal.h:
 // vk_tex_image.c (images, released entries), vk_tex_upload.c, vk_tex_alias.c (aliases, GPU writes into mirrored
 // storage), vk_tex_slots.c (descriptor slots, samplers) and vk_tex_texel.c (ReadTexels / WriteTexels, CPU reads).
 //
@@ -32,15 +33,16 @@
 #include "vk_tex_internal.h"
 #include "platform/platform.h"
 
-PlatRMutex tex_lock;
+PlatRMutex tex_lock;   // before slots_lock and view_lock when those are held too
+PlatMutex slots_lock = PLAT_MUTEX_INIT;   // after tex_lock, before view_lock
 PlatOnce tex_once = PLAT_ONCE_INIT;
 nvn_hmap by_key = {.klen = sizeof(TexKey)};
 nvn_hmap by_addr = {.klen = 8};
-TexSlot *tslots;
+TexSlot *tslots;   // under slots_lock
 int ntslots;
-SampSlot *sslots;
+SampSlot *sslots;   // under slots_lock
 int nsslots;
-nvn_hmap samplers = {.klen = sizeof(samp_par)};
+nvn_hmap samplers = {.klen = sizeof(samp_par)};   // under slots_lock (VkSampler cache; not Tex lifetime)
 int nreleased;
 uint64_t released_bytes;
 Tex *rel_head, *rel_tail;   // released entries in release order (sweep_released drops from the head)
@@ -63,6 +65,8 @@ uint64_t gpu_writes;  // GPU writes into mirrored textures so far: Tex.gpu_seq
 // use (the slot lookup and the follow of a finalized slot read only by_key, by_addr and the released flags).
 uint32_t tex_gen = 1;
 // Bumped with tex_gen and whenever a slot is registered: what vk_texture_by_id returns for any slot may have changed.
+// Atomic: TEX_MEMO / slot_still read it unlocked, and tex_gen_bump (tex_lock held, slots may already be held) must not
+// take slots_lock.
 uint32_t slots_gen = 1;
 uint32_t samp_gen = 1;   // bumped whenever a sampler slot is registered: vk_sampler_by_id may answer otherwise
 uint64_t n_checks;    // draw-binding storage checks (make_fresh_snap) since the last perf line
@@ -73,25 +77,38 @@ uint64_t n_checks;    // draw-binding storage checks (make_fresh_snap) since the
 uint32_t agen[AGEN_N];
 // Per slot id, for vk_texture_slot_token without the lock: the registration serial (bits 16-47; 0: never registered)
 // and the address generation index (bits 0-15), one word so a reader gets a consistent pair. Fixed-size (slot ids are
-// 20 bits), unlike tslots, which moves when it grows.
+// 20 bits), unlike tslots, which moves when it grows. Written under slots_lock; read unlocked.
 uint64_t *sinfo;
 // Per slot id, for vk_texture_checked without the lock: the submit_epoch of the slot's last freshness check (bits
 // 32-63) and the agen its entry was resolved under (bits 0-31); 0 after a registration. Fixed-size like sinfo.
 uint64_t *schk;
-uint32_t reg_serial;
+uint32_t reg_serial;   // under slots_lock; readers of tokens use the value published in sinfo
 
 uint32_t agen_idx(uint64_t addr) { return (uint32_t)(addr * 0x9E3779B97F4A7C15ull >> 52); }
 
 void tex_gen_bump(uint64_t addr) {
     if (!++tex_gen) tex_gen = 1;
-    slots_gen++;
+    __atomic_fetch_add(&slots_gen, 1, __ATOMIC_RELEASE);
     uint32_t *g = &agen[agen_idx(addr)];
     __atomic_store_n(g, *g + 1, __ATOMIC_RELEASE);
 }
 
 volatile int32_t tex_ready;
+int64_t tex_tt[TT_N];
+int tex_tt_on;
+int64_t tex_lead_n[TT_LEADS], tex_lead_bytes[TT_LEADS];
+uint64_t *tex_reg_ns;
+
+// MKW_TEX_TIMING: the game thread's registration time of a slot (vk_backend.c), for the lead before its first upload
+void vk_tex_reg_note(int id) {
+    if (!tex_tt_on || id < 0 || id >= (1 << 20)) return;
+    if (!tex_reg_ns && !(tex_reg_ns = calloc(1 << 20, sizeof *tex_reg_ns))) return;
+    tex_reg_ns[id] = plat_now_ns();
+}
+
 void tex_init(void *p) {
     (void)p;
+    tex_tt_on = rt_knob("TEX_TIMING", "0");
     __atomic_store_n(&tex_ready, 1, __ATOMIC_RELEASE);
     return;
 }
@@ -210,6 +227,7 @@ void vk_texture_census(VkTexCensus *s) {
 void vk_texture_shutdown(void) {
     VkCtx *c = vk_ctx();
     lock();
+    lock_slots();   // tex then slots: freers of slot tables and the sampler hashmap
     Tex **list = malloc(sizeof *list * (size_t)(by_key.n + 1));
     int n = 0;
     for (uint32_t i = 0; i < by_key.cap; i++)
@@ -227,5 +245,26 @@ void vk_texture_shutdown(void) {
     rel_head = rel_tail = NULL;
     if (sinfo) memset(sinfo, 0, sizeof *sinfo << 20);   // no slot is registered: tokens 0
     if (schk) memset(schk, 0, sizeof *schk << 20);
+    unlock_slots();
     unlock();
+}
+
+// MKW_TEX_TIMING: the frame's texture creation and upload time by part (vk_tex_internal.h TT_*), once the frame is
+// presented; logged past 5 ms, then started over.
+void vk_tex_timing_frame(uint64_t frame) {
+    if (!tex_tt_on) return;
+    int64_t v[TT_N];
+    for (int i = 0; i < TT_N; i++) v[i] = __atomic_exchange_n(&tex_tt[i], 0, __ATOMIC_RELAXED);
+    int64_t ln[TT_LEADS], lb[TT_LEADS];
+    for (int i = 0; i < TT_LEADS; i++)
+        ln[i] = __atomic_exchange_n(&tex_lead_n[i], 0, __ATOMIC_RELAXED),
+        lb[i] = __atomic_exchange_n(&tex_lead_bytes[i], 0, __ATOMIC_RELAXED);
+    if (v[TT_CREATE] + v[TT_UPLOAD] < 5000000) return;
+    rt_log("vk: tex timing frame %llu: first uploads by lead since registration: <5 ms %lld (%.1f MiB), <17 %lld (%.1f), "
+           "<50 %lld (%.1f), <200 %lld (%.1f), <1000 %lld (%.1f), more %lld (%.1f)", (unsigned long long)frame,
+           (long long)ln[0], lb[0] / 1048576.0, (long long)ln[1], lb[1] / 1048576.0, (long long)ln[2], lb[2] / 1048576.0,
+           (long long)ln[3], lb[3] / 1048576.0, (long long)ln[4], lb[4] / 1048576.0, (long long)ln[5], lb[5] / 1048576.0);
+    rt_log("vk: tex timing frame %llu: create %.1f ms (alpha %.1f, image %.1f), upload %.1f ms (flush %.1f, staging %.1f, "
+           "deswizzle %.1f, astc %.1f)", (unsigned long long)frame, v[TT_CREATE] / 1e6, v[TT_ALPHA] / 1e6,
+           v[TT_IMAGE] / 1e6, v[TT_UPLOAD] / 1e6, v[TT_FLUSH] / 1e6, v[TT_STAGE] / 1e6, v[TT_DESW] / 1e6, v[TT_ASTC] / 1e6);
 }

@@ -84,8 +84,11 @@ static const char *switch_language(const char *tag) {
     if (!strcmp(lang, "es")) return *region && strcmp(region, "ES") ? "es-419" : "es";
     // Spain's other languages, which the game does not ship: its Spanish (the menu has their own rows)
     if (!strcmp(lang, "ca") || !strcmp(lang, "gl") || !strcmp(lang, "eu")) return "es";
-    // Turkish, which the game does not ship either: its British English, the texts rebuilt over it (discussion #593)
-    if (!strcmp(lang, "tr")) return "en-GB";
+    // Turkish, Vietnamese, Ukrainian, Indonesian, Arabic and Hindi, which the game does not ship either: its British
+    // English, the texts rebuilt over it (discussion #593, #873)
+    if (!strcmp(lang, "tr") || !strcmp(lang, "vi") || !strcmp(lang, "uk") || !strcmp(lang, "id") ||
+        !strcmp(lang, "ar") || !strcmp(lang, "hi"))
+        return "en-GB";
     // Languages later updates added (Polish 1.5.0, Thai 1.7.0): only when this copy of the game has their texts
     if ((!strcmp(lang, "pl") || !strcmp(lang, "th")) && romfs_has_language(lang)) return !strcmp(lang, "pl") ? "pl" : "th";
     if (!strcmp(lang, "zh"))
@@ -99,7 +102,9 @@ static const char *switch_language(const char *tag) {
 
 // Languages the game does not ship whose texts we rebuild over one it does (tools/i18n/game_texts.py): the game is told
 // the base, and romfs.c serves the rebuilt archives from <exe dir>/lang/<code>/ (ov_text_language).
-static const struct { const char *code, *base; } kRebuilt[] = {{"ca", "es"}, {"gl", "es"}, {"eu", "es"}, {"tr", "en-GB"}};
+static const struct { const char *code, *base; } kRebuilt[] = {{"ca", "es"}, {"gl", "es"}, {"eu", "es"}, {"tr", "en-GB"},
+                                                                {"vi", "en-GB"}, {"uk", "en-GB"},
+                                                                {"id", "en-GB"}, {"ar", "en-GB"}, {"hi", "en-GB"}};
 
 static const char *rebuilt_base(const char *code) {
     for (size_t i = 0; i < sizeof kRebuilt / sizeof *kRebuilt; i++)
@@ -201,7 +206,8 @@ static void ov_focus_mode(Cpu *c) {
 // FinishStartupLogo; MKW handles one with a manager it makes later (main+0x26380c4 reads main+0x33e54b0, null
 // then): a window that lost the focus during the boot ended the run reading 0xd8 (issues #83 #89 #92, 11/11/2026).
 // Until the logo is done the game sees 1 and no message; the change waiting is told at FinishStartupLogo.
-// A plugin's overlay over the game (MkwPluginApi.focus_set, oe_hold_focus) is the console's HOME menu to the game:
+// A plugin's overlay over the game (MkwPluginApi.focus_set, oe_hold_focus), and the pause key (core/hacks/pause.c,
+// added to it in gfx_present.c), is the console's HOME menu to the game:
 // out of focus while it is held, whatever the window says and also with MKW_ASSUME_FOCUS, which is about the window.
 // The console also suspends the application then, unless the game asked to be only notified (FocusHandlingMode 1,
 // Notify; 0, 2 and 3 suspend). MKW sets the mode itself, frame by frame: 2 (SuspendAndNotify) normally, 1 while it
@@ -216,7 +222,7 @@ static void hold_apply(void) {
     plat_mutex_lock(&hold_lock);
     int want = focus_hold == 2 && focus_mode != 1 && __atomic_load_n(&logo_done, __ATOMIC_ACQUIRE);
     if (plat_xchg32(&hold_suspended, want) != want) {
-        rt_log("oe: the game is %s (a plugin's hold; focus handling mode %d)", want ? "suspended" : "resumed",
+        rt_log("oe: the game is %s (a hold; focus handling mode %d)", want ? "suspended" : "resumed",
                (int)focus_mode);
         freeze_set(want, 0);
     }
@@ -249,10 +255,11 @@ int oe_hold_focus(int out, int suspend) {
     }
     hold_apply();
     if (!was && hold && !hold_suspended)
-        rt_log("oe: the game runs on out of focus (a plugin's hold; focus handling mode %d%s)", (int)focus_mode,
+        rt_log("oe: the game runs on out of focus (a hold; focus handling mode %d%s)", (int)focus_mode,
                hold == 2 ? focus_mode == 1 ? ": notified only" : "" : ", no suspension asked");
     return hold_suspended;
 }
+int oe_suspended(void) { return __atomic_load_n(&hold_suspended, __ATOMIC_ACQUIRE); }
 static void ov_focus_state(Cpu *c) { ret_x(c, (uint64_t)focus_state); }
 
 static volatile int32_t notify_resume, notify_operation, notify_performance;
@@ -356,8 +363,11 @@ static void ov_show_error_variant(Cpu *c) {
 static void ov_random_bytes(Cpu *c) {
     void *out = (void *)(uintptr_t)arg_x(c, 0);
     size_t n = (size_t)arg_x(c, 1);
-    mem_commit_range((uint64_t)(uintptr_t)out, n);   // BCryptGenRandom writes it (Windows' lazy commit, memory.c)
+    // Linux's getrandom writes it from the kernel: a frozen page would fail it (EFAULT) into the fatal below. Windows'
+    // BCryptGenRandom writes from user mode, but still needs the lazy commit (memory.c).
+    mem_io_begin((uint64_t)(uintptr_t)out, n);
     if (n && (!out || !plat_random(out, n))) rt_fatal("crypto: no %zu random bytes from the system", n);
+    mem_io_end((uint64_t)(uintptr_t)out, n);
 }
 
 // ==== SDK-internal initialisation (services.c)
