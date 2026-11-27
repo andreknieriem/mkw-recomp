@@ -601,25 +601,33 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
         for (int i = 0; i < ex->rt.n && i < 8; i++) ncol |= ex->rt.color[i] != NULL;
         is_shadow = !ncol;
     }
+    // The views are counted by the distinct shadow maps a frame draws into (one per player's view), not by its runs:
+    // with MKW_REPLAY_PAR (6+ cores) a frame's draws are recorded in chunks on several threads, each chunk starting a
+    // run of its own, and a 2-player frame counted 9+ runs (Steam Machine, 27/11/2026): no shadows with 2 players and
+    // MKW_FPS=players never settled. The counts are shared by those threads, hence sh_lock.
+    static PlatMutex sh_lock = PLAT_MUTEX_INIT;
     static uint64_t sh_frame, sh_hist[10], sh_frames;
-    static int sh_runs, sh_was, sh_nmaps, sh_prev_maps;
+    static int sh_runs, sh_nmaps, sh_prev_maps;
+    static _Thread_local int sh_was;
     static const void *sh_maps[8];
-    static int sh_many, sh_few;   // auto: 3+ views seen (sticky), and frames since with 1 to auto_runs-1 runs
-    if (vk_exec_presented != sh_frame) {   // a new frame: the last one's counts decide this one
+    static int sh_many, sh_few;   // auto: 3+ views seen (sticky), and frames since with 1 to auto_runs-1 views
+    int sh_any = is_shadow || __atomic_load_n(&sh_frame, __ATOMIC_RELAXED) != vk_exec_presented;
+    if (sh_any) plat_mutex_lock(&sh_lock);
+    if (sh_any && vk_exec_presented != sh_frame) {   // a new frame: the last one's counts decide this one
         if (sh_frame) {
             sh_prev_maps = sh_nmaps;
-            // A frame with fewer runs (a camera cut, a frame that does not redraw the map) must not draw the shadows
+            // A frame with fewer views (a camera cut, a frame that does not redraw the map) must not draw the shadows
             // for one frame between frames without them: a flicker. Back to drawing them only after 60 frames in a
-            // row with 1 or 2 runs; frames without any leave it as it is.
-            if (sh_runs >= auto_runs) sh_many = 1, sh_few = 0;
-            else if (sh_runs > 0 && sh_many && ++sh_few >= 60) sh_many = 0;
-            // the number of views for MKW_FPS=players: one shadow map run per player's view; a count taken after
-            // 20 frames in a row with it (frames without a run, a camera cut, leave it)
+            // row with 1 or 2; frames without any leave it as it is.
+            if (sh_nmaps >= auto_runs) sh_many = 1, sh_few = 0;
+            else if (sh_nmaps > 0 && sh_many && ++sh_few >= 60) sh_many = 0;
+            // the number of views for MKW_FPS=players: a count taken after 20 frames in a row with it (frames without
+            // a shadow map, a camera cut, leave it)
             static int cand, cand_n;
-            if (sh_runs > 0) {
-                cand_n = sh_runs == cand ? cand_n + 1 : 1, cand = sh_runs;
+            if (sh_nmaps > 0) {
+                cand_n = sh_nmaps == cand ? cand_n + 1 : 1, cand = sh_nmaps;
                 if (cand_n == 20 && cand != __atomic_load_n(&exec_views, __ATOMIC_RELAXED)) {
-                    rt_log("vk_exec: %d views (shadow map runs per frame)", cand);
+                    rt_log("vk_exec: %d views (distinct shadow maps per frame)", cand);
                     __atomic_store_n(&exec_views, cand, __ATOMIC_RELAXED);
                 }
             }
@@ -634,7 +642,7 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
                 memset(sh_hist, 0, sizeof sh_hist);
             }
         }
-        sh_frame = vk_exec_presented, sh_runs = 0, sh_nmaps = 0, sh_was = 0;
+        __atomic_store_n(&sh_frame, vk_exec_presented, __ATOMIC_RELAXED), sh_runs = 0, sh_nmaps = 0;
     }
     if (is_shadow) {
         if (!sh_was) sh_runs++;
@@ -642,8 +650,10 @@ int prepare_draw_ex(VkExec *ex, int prim, int32_t count, int restart, int mesh) 
         while (k < sh_nmaps && sh_maps[k] != (const void *)ex->rt.depth) k++;
         if (k == sh_nmaps && sh_nmaps < 8) sh_maps[sh_nmaps++] = ex->rt.depth;
     }
+    int many = sh_many;
+    if (sh_any) plat_mutex_unlock(&sh_lock);
     sh_was = is_shadow;
-    if (is_shadow && shadow_mode != 1 && !(shadow_mode == 2 && rt_ab()) && !(shadow_mode == 3 && !sh_many))
+    if (is_shadow && shadow_mode != 1 && !(shadow_mode == 2 && rt_ab()) && !(shadow_mode == 3 && !many))
         return vk_exec_frame.skip[VK_SKIP_OFF]++, 0;
     cb_res(ex);
     dummies_init();
