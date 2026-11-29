@@ -288,6 +288,8 @@ void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size);
 // it records, ubo bindings take the copy (0: not copied, bind memory), GPU writes of the replay drop the copies they touch.
 void vk_usnap_take(const uint64_t *handles, int n);   // MKW_USNAP_AT_SUBMIT (vk_usnap_take.c), on the submitting thread
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
+int vk_usnap_nohead_on(void);
+int vk_sub_has_work(const uint64_t *handles, int n);
 void vk_usnap_join(void);   // MKW_USNAP_SPLIT: the whole snapshot of the submission in place (replay thread)
 void vk_usnap_end(uint64_t fence);
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out);
@@ -317,6 +319,7 @@ const GfxShader *vk_spec_pick(const GfxShader *s, uint64_t frame, VkSpecRead rea
 void vk_usnap_shutdown(void);                     // vk_exec_draw_shutdown: frees the arenas
 void vk_usnap_summary(void);                      // the summary line now (a capture replay's end)
 void vk_mem_mirror_begin(void);
+void vk_mem_mirror_begin_sub(int has_work);
 int vk_mem_mirror_end(VkCommandBuffer cb, uint64_t fence);
 int vk_texture_eager_wb(VkCommandBuffer cb, uint64_t fence);   // vk_tex_wb.c, a submission's end: commands recorded
 int vk_mem_mirror_pending(void);

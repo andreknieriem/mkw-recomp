@@ -853,8 +853,11 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (n && rec_diff_on > 0) rec_diff_begin();
     if (n) ru_submission(ex);
     if (sd_t0) sd_b = kern_now_ns();
-    if (n) vk_mem_mirror_begin(), simtrace("m0", fence, 0, 0), vk_usnap_begin(handles, n, fence);
-    if (n) simtrace("ub", fence, 0, 0);   // MKW_SIMTRACE: the mirror and uniform snapshot of the submit are made
+    if (n) {
+        int work = vk_sub_has_work(handles, n);
+        if (vk_usnap_nohead_on()) vk_usnap_begin(handles, n, fence), simtrace("ub", fence, 0, 0), vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0);
+        else vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0), vk_usnap_begin(handles, n, fence), simtrace("ub", fence, 0, 0);
+    }
     if (sd_t0) sd_b = kern_now_ns() - sd_b;
     if (pt_on < 0) pt_on = vk_pt_on();
     if (pt_on > 0 && n) vk_pt_submit_begin(ex->cb);

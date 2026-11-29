@@ -360,7 +360,7 @@ static void collect_upto(RngVec *v, const op_hdr *h, int depth, int *left) {
             continue;
         }
         if (h->op == OP_CALL && depth < CALL_DEPTH) collect_upto(v, nvn_op_first(((const p_jump *)a)->target), depth + 1, left);
-        if (h->op == OP_BIND_UBO) {
+        if (v && h->op == OP_BIND_UBO) {
             const p_bind_buf *b = a;
             if (b->addr && b->size) {
                 if (v->n == v->cap) v->r = grow(v->r, &v->cap, sizeof *v->r);
@@ -432,6 +432,41 @@ static int snap_head(const uint64_t *handles, int n) {
     return 1;
 }
 
+static int is_work_op(uint32_t op) {
+    return is_draw(op) || op == OP_DISPATCH || op == OP_DISPATCH_IND;
+}
+
+static int find_work_op(const op_hdr *h, int depth) {
+    for (;;) {
+        if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_) return 1;
+        const void *a = nvn_op_payload(h);
+        if (h->op == OP_END) return 0;
+        if (h->op == OP_JUMP) { h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target; continue; }
+        if (h->op == OP_CALL && depth < CALL_DEPTH && find_work_op(nvn_op_first(((const p_jump *)a)->target), depth + 1)) return 1;
+        if (is_work_op(h->op)) return 1;
+        h = nvn_op_next(h);
+    }
+}
+
+int vk_sub_has_work(const uint64_t *handles, int n) {
+    for (int i = 0; i < n; i++)
+        if (handles[i] && find_work_op(nvn_op_first(handles[i]), 0)) return 1;
+    return 0;
+}
+
+static int has_draws_upto(const uint64_t *handles, int n, int need) {
+    int left = need;
+    for (int i = 0; i < n && left > 0; i++)
+        if (handles[i]) collect_upto(NULL, nvn_op_first(handles[i]), 0, &left);
+    return left <= 0;
+}
+
+int vk_usnap_nohead_on(void) {
+    static int m = -1;
+    if (m < 0) m = rt_knob("USNAP_NOHEAD", "0");
+    return RT_KNOB_ON(m);
+}
+
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1;   // stored +1: 0 is "not read yet"
     U.on = 0, U.fence = fence, U.gen++;
@@ -444,8 +479,9 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     }
     static int split = -1;
     if (split < 0) split = rt_knob("USNAP_SPLIT", "1");
+    int nohead = vk_usnap_nohead_on();
     if (RT_KNOB_ON(split) && !take && !(vk_spec_mode() || vk_spec_census_on() || vk_usnap_host_wanted) &&
-        snap_head(handles, n)) {
+        (nohead ? (H.nreg = 0, has_draws_upto(handles, n, 64)) : snap_head(handles, n))) {
         if (!P2.started) {
             plat_cond_init(&P2.cv);
             if (!plat_thread_spawn(p2_main, NULL, "vk usnap", 0)) rt_fatal("vk: cannot start the uniform snapshot thread");
