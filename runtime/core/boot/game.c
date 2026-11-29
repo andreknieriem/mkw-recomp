@@ -257,11 +257,15 @@ static int auto_want(uint64_t obj) {
 // paid with a 3 when it passes half a tick. The pacer (nvn_api_obj.c pace) keeps its phase when a frame is late by
 // less than its period, so a 3 after late 2s is shown on time. Out of a race 30, as MKW_FPS=30. Frame generation
 // "auto" makes 2 pictures of a 2 and 3 of a 3: 60 even on a 60 Hz screen (vk_framegen.c fits).
-static int mix_interval(void) {
+// MKW_FPS=mix60 (29/11/2026): the same with 1 or 2 ticks (60 or 30 fps), for a PC that makes 45-55 fps: 2 players on
+// the Steam Machine made 49 fps at fps 60, a race in slow motion at 0.80x (s55_daily_nat60_2p); frame generation
+// "auto" adds a picture to each 2 only. base: the lower step in 1/60 s ticks (2 for mix, 1 for mix60).
+static int mix_interval(int base) {
     static uint64_t last, log_at;
     static int64_t debt;
-    static int prev, frames, highs;
-    int n = frame_logic_hz(), lo = (2 * n + 30) / 60, hi = (3 * n + 30) / 60;
+    static int prev, frames, highs, was_base;
+    int n = frame_logic_hz(), lo = (base * n + 30) / 60, hi = ((base + 1) * n + 30) / 60;
+    if (base != was_base) last = 0, debt = 0, prev = lo, frames = highs = 0, was_base = base;
     int64_t tick = 1000000000ll / n;
     uint64_t now = kern_now_ns();
     if (!race_scene_on()) {
@@ -285,7 +289,7 @@ static int mix_interval(void) {
     frames++, highs += iv == hi;
     if (now - log_at >= 5000000000ull) {
         double secs = (now - log_at) / 1e9;
-        rt_log("game: mix: %d of %d frames at 20 fps, %.1f fps, debt %.1f ms", highs, frames, frames / secs, debt / 1e6);
+        rt_log("game: mix: %d of %d frames at %d fps, %.1f fps, debt %.1f ms", highs, frames, 60 / (base + 1), frames / secs, debt / 1e6);
         log_at = now, frames = highs = 0;
     }
     prev = iv;
@@ -321,7 +325,8 @@ static void host_frame_update(Cpu *c) {
     int want = opening                       ? (n + 59) / 60
              : movie || !strcmp(fps, "game") ? (n != 60 ? auto_want(c->x[0]) : 0)
              : !strcmp(fps, "auto")          ? auto_want(c->x[0])
-             : !strcmp(fps, "mix")           ? mix_interval()
+             : !strcmp(fps, "mix")           ? mix_interval(2)
+             : !strcmp(fps, "mix60")         ? mix_interval(1)
                                              : fixed_interval(fps, n);
     // 20 and 15 only in a race (race_scene.c): menus and loads go at 30 at most, as on the console (Adrià 15/11/2026);
     // a menu counting in 1/60 s steps risks at 3 or 4 what the cup opening showed

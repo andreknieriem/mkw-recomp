@@ -50,7 +50,7 @@ static const CfgRow rows[] = {
     S("VK_PRESENT", "display", "mailbox", "mailbox|fifo|immediate", LIVE),
     S("GPU_INDEX", "display", "", NULL, RESTART),
     S("PERF_OVERLAY", "display", "off", "off|fps|full", LIVE),
-    S("FPS", "display", "auto", "auto|game|players|mix|60|30|20|15", LIVE),
+    S("FPS", "display", "auto", "auto|game|players|mix|mix60|60|30|20|15", LIVE),
     S("LOGIC_HZ", "display", "60", "60|120|144|240", RESTART),
     S("LOW_LATENCY", "display", "1", "0|1", LIVE),
     S("FRAMEGEN", "display", "off", "off|auto|players|2|3|4|120", LIVE),
