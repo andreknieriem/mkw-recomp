@@ -433,12 +433,13 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
 // ---- Asynchronous replay
 enum { RI_SUBMIT, RI_PRESENT, RI_RELEASE, RI_TEXREG, RI_SAMPREG };
 // A held submission (submit_held): its handles once held_fill gave them (ready, under rl). The replay thread frees it.
-typedef struct { int ready, n; uint64_t *h, submit_no; } Held;
+typedef struct { int ready, n; uint64_t *h, submit_no; void *take; } Held;   // take: vk_usnap_take of its ops
 typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued;
     uint64_t *h;
     Held *held;         // RI_SUBMIT of a held submission: its handles come in there
+    void *take;         // RI_SUBMIT: MKW_USNAP_AT_SUBMIT's copy of its uniform blocks (vk_usnap_take), NULL none
     const tex_t *tex;   // RI_RELEASE, RI_TEXREG: a copy the item owns (the game may reuse the object's memory)
     void *reg;          // RI_TEXREG: the view (NULL none) and RI_SAMPREG: the sampler state, copies the item owns
     int id;             // RI_TEXREG, RI_SAMPREG: the slot
@@ -676,7 +677,7 @@ static void replay_main(void *arg) {
             uint64_t h0 = cpuctr_on() ? kern_now_ns() : 0;
             held_wait(it.held);
             if (h0) cpuctr_add(CPUCTR_REPLAY_OUT, CPUCTR_HELD, kern_now_ns() - h0);
-            it.h = it.held->h, it.n = it.held->n;
+            it.h = it.held->h, it.n = it.held->n, it.take = it.held->take;
             if (it.held->submit_no > it.submit_no) it.submit_no = it.held->submit_no;   // it holds work submitted since
             free(it.held);
         }
@@ -685,7 +686,9 @@ static void replay_main(void *arg) {
             __atomic_store_n(&vk_replay_submit, it.submit_no, __ATOMIC_RELAXED);   // shadow syncs apply captures up to it
             vk_tl_replay(it.value, 0);
             vk_tex_reg_limit = it.reg_at;
+            vk_usnap_take_use(it.take);
             uint64_t f = submit_sync(it.h, it.n);
+            vk_usnap_take_use(NULL);   // frees it if the recording did not begin with it
             vk_tex_reg_limit = 0;
             vk_tl_replay(it.value, 1);
             if (f != it.value)
@@ -979,7 +982,7 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count()};
     vk_mem_shadow_capture(it.submit_no);   // before the replay can sync for it
-    vk_usnap_take(handles, n);              // MKW_USNAP_AT_SUBMIT: the uniform blocks as the submit finds them
+    it.take = vk_usnap_take(handles, n);    // MKW_USNAP_AT_SUBMIT: the uniform blocks as the submit finds them
     if (n > 0) {
         it.h = malloc(sizeof *it.h * (size_t)n);
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
@@ -1001,8 +1004,9 @@ static void vk_be_held_fill(void *slot, const uint64_t *handles, int n) {
     uint64_t *c = n > 0 ? malloc(sizeof *c * (size_t)n) : NULL;
     if (n > 0 && !c) rt_fatal("vk: out of memory (replay queue)");
     if (n > 0) memcpy(c, handles, sizeof *c * (size_t)n);
+    void *take = vk_usnap_take(handles, n);   // its ops are final now (the queue order filled them in)
     plat_mutex_lock(&rl);
-    h->h = c, h->n = n, h->submit_no = nvn_submit_count(), h->ready = 1;
+    h->h = c, h->n = n, h->submit_no = nvn_submit_count(), h->take = take, h->ready = 1;
     plat_cond_broadcast(&rcv);
     plat_mutex_unlock(&rl);
 }

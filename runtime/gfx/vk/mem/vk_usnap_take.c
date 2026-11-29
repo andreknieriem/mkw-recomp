@@ -9,6 +9,10 @@
 // the recording starts; vk_usnap.c counts
 // per frame the ranges whose bytes changed in between (the replay drawing with the next frame's uniforms or handles,
 // Hookshot's "MKW shadows in bands for a frame"; candados-lectura, the kart's shadow).
+// The take travels with its submission (the replay item, or the held submission of the queue order: nvn_qorder.c,
+// taken when its ops are filled in) and is handed to the recording by vk_usnap_take_use. A queue in submit order lost
+// them: about half the submissions of a race are held and reordered (2-player race, Steam Machine, 29/11/2026: 0.4 of
+// ~1450 regions a submission came from the take, the rest from guest memory at the recording).
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,9 +32,7 @@ struct UsnapTake {
     uint8_t *bytes;
 };
 
-static UsnapTake *head, *tail;
-static int queued;
-static PlatMutex lock = PLAT_MUTEX_INIT;
+static _Thread_local UsnapTake *pending;   // vk_usnap_take_use: the replay thread's next submission's take
 
 static int cmp_on = -1;
 
@@ -45,9 +47,9 @@ static int mode(void) {
     return m;
 }
 
-void vk_usnap_take(const uint64_t *handles, int n) {
+void *vk_usnap_take(const uint64_t *handles, int n) {
     int m = mode();
-    if (!m || !RT_KNOB_ON(m) || n <= 0) return;
+    if (!m || !RT_KNOB_ON(m) || n <= 0) return NULL;
     static _Thread_local RngVec v;
     v.n = 0;
     for (int i = 0; i < n; i++)
@@ -67,24 +69,19 @@ void vk_usnap_take(const uint64_t *handles, int n) {
     }
     if (total && !(t->bytes = malloc(total))) rt_fatal("vk_usnap: out of memory (take of %llu bytes)", (unsigned long long)total);
     for (int i = 0; i < t->nrng; i++) mem_copy_out(t->bytes + t->off[i], t->rng[i].lo, t->rng[i].hi - t->rng[i].lo);
-    plat_mutex_lock(&lock);
-    if (tail) tail->next = t;
-    else head = t;
-    tail = t, queued++;
-    plat_mutex_unlock(&lock);
+    return t;
+}
+
+void vk_usnap_take_use(void *take) {
+    usnap_take_free(pending);   // one the recording did not begin with
+    pending = take;
 }
 
 int usnap_take_compare(void) { return mode() && cmp_on; }
 
 UsnapTake *usnap_take_pop(const uint64_t *handles, int n) {
-    if (!head) return NULL;   // read without the lock: a take queued meanwhile belongs to a later submission
-    plat_mutex_lock(&lock);
-    UsnapTake *t = head;
-    if (t) {
-        head = t->next, queued--;
-        if (!head) tail = NULL;
-    }
-    plat_mutex_unlock(&lock);
+    UsnapTake *t = pending;
+    pending = NULL;
     if (t && (n <= 0 || t->h0 != handles[0] || t->n != n)) {   // not this submission's: guest memory as before
         static volatile int32_t said;
         if (plat_inc32(&said) <= 3) rt_log("vk_usnap: a submit's copy did not match its submission: left out");
