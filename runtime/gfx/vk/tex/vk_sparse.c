@@ -250,6 +250,24 @@ static SlotBlock *new_block(VkCtx *c, uint32_t type_bits, VkDeviceSize slot_size
     }
     VmaAllocationInfo info;
     VkResult r = alloc_local_or_any(c, &req, &b->alloc, &info);
+    // The types meet only in VRAM (GTX 1050 Ti: buffer 0x781, image 0x82, both 0x80): with VRAM full the block failed
+    // and the tile stayed zero (w63, 14 slot failures; --probe-vkmem with heap 0 capped, 29/11/2026). MKW_SPARSE_SYSMEM=1
+    // takes the path of #215 above then: no buffer, the image's types, system memory included. Off by default: the GPU
+    // reads those tiles over the bus every frame, 25 min Grand Prix on the GTX 1050 Ti 44 -> 70 ms of GPU a frame with
+    // it (wmem1, wmem2) and 39 without it (wmem3); the zero tiles want VRAM made for them instead.
+    static int sysmem = -1;
+    if (sysmem < 0) sysmem = cfg_get("MKW_SPARSE_SYSMEM") && !strcmp(cfg_get("MKW_SPARSE_SYSMEM"), "1");
+    if (r != VK_SUCCESS && sysmem && b->buf && (type_bits & ~req.memoryTypeBits)) {
+        static int logged;
+        if (!logged++)
+            rt_log("vk: sparse: tile block without a buffer: buffer and image types meet only in %#x, full (image types "
+                   "%#x): slots not zero-filled", req.memoryTypeBits, type_bits);
+        vkDestroyBuffer(c->device, b->buf, NULL);
+        b->buf = VK_NULL_HANDLE;
+        req.memoryTypeBits = type_bits;
+        req.alignment = slot_size;
+        r = alloc_local_or_any(c, &req, &b->alloc, &info);
+    }
     if (r != VK_SUCCESS) {
         // #215 (GTX 750 Ti): the first slot already failed with no slot live and VRAM to spare; the hypothesis is
         // that the buffer's memory types and the sparse image's do not meet on that driver (an empty mask fails here)

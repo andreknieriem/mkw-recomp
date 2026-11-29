@@ -515,6 +515,9 @@ void plat_process_memory(uint64_t *resident, uint64_t *private_bytes);
 void plat_commit_info(uint64_t *used_mib, uint64_t *limit_mib);
 // Hands the C heap's free pages back to the system after a large release of small blocks.
 void plat_heap_trim(void);
-// The C heap in bytes: in use, free inside it, and what it has mapped (all arenas); 0 when unknown (Windows).
+// The C heap in bytes: in use, free inside it, and what it has mapped (all arenas; Windows: every process heap).
 void plat_heap_stats(uint64_t *in_use, uint64_t *free_bytes, uint64_t *mapped);
+// One line on the process's committed private memory by allocation and what grew since the last call (MKW_PRIV_LOG;
+// Windows, win32_census.c); its length, 0 when there is no census (Linux).
+size_t plat_private_census(char *out, size_t cap);
 

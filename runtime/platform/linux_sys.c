@@ -587,6 +587,8 @@ void plat_heap_stats(uint64_t *in_use, uint64_t *free_bytes, uint64_t *mapped) {
     *in_use = m.uordblks + m.hblkhd, *free_bytes = m.fordblks, *mapped = m.arena + m.hblkhd;
 }
 
+size_t plat_private_census(char *out, size_t cap) { return (void)out, (void)cap, 0; }
+
 
 // CPU time (user + system) of this process's threads with that name (/proc/self/task/*/comm), summed; -1 when none.
 int64_t plat_threads_cpu_ns_named(const char *name) {
