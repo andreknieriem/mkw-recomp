@@ -250,6 +250,8 @@ __attribute__((noinline)) static void hostfn_entry_slow(Cpu *c, Slot *s) {
 // locked add was 12 % of this function) and goes on. entry_slow: MKW_HOST_TIME or MKW_TRACE=host is on, the fast way is
 // not plainly on, or none of it is known yet. MKW_HOSTFN_FAST (default 1; 0 the long way for every call, "ab").
 static int entry_slow = 1;
+static uint64_t fast_calls;
+static _Thread_local uint32_t tl_calls;
 
 static void hostfn_entry(Cpu *c) {
     uint64_t i = (c->pc - RT_HOSTFN_BASE) >> 4;
@@ -269,7 +271,10 @@ static void hostfn_entry(Cpu *c) {
             return;
         }
     }
-    s->calls++;
+    // Counted per thread and added to fast_calls every 4096: the slot's own count was written by every thread that
+    // records draws (2-4 in a race), one cache line bouncing between their cores at each call; the slot is now only read
+    // here. Per-function counts stay with MKW_HOST_TIME / MKW_TRACE=host (the slow path), where they are reported.
+    if (__builtin_expect(++tl_calls >= 4096, 0)) __atomic_fetch_add(&fast_calls, tl_calls, __ATOMIC_RELAXED), tl_calls = 0;
     if (kern_host_track && c->thread) {
         hostfn_tracked(c, s->fn);
         return;
@@ -307,6 +312,7 @@ void hostfn_seal(void) {
 uint64_t hostfn_calls(void) {
     uint64_t n = 0;
     for (int i = 0; i < nslots; i++) n += __atomic_load_n(&slots[i].calls, __ATOMIC_RELAXED);
+    n += __atomic_load_n(&fast_calls, __ATOMIC_RELAXED);
     return n;
 }
 

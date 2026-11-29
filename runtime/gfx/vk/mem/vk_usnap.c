@@ -129,9 +129,15 @@ void usnap_collect(RngVec *v, const op_hdr *h, int depth) {
         if (h->op == OP_BIND_UBO) {
             const p_bind_buf *b = a;
             if (b->addr && b->size) {
-                if (v->n == v->cap) v->r = grow(v->r, &v->cap, sizeof *v->r);
                 uint64_t n = b->size < MAX_RANGE ? b->size : MAX_RANGE;
-                v->r[v->n++] = (Rng){b->addr & ~(uint64_t)(ALIGN - 1), b->addr + n};
+                uint64_t lo = b->addr & ~(uint64_t)(ALIGN - 1), hi = b->addr + n;
+                if (!v->n || lo < v->r[v->n - 1].lo || hi > v->r[v->n - 1].hi) {
+                    if (v->n && lo == v->r[v->n - 1].lo) v->r[v->n - 1].hi = hi;
+                    else {
+                        if (v->n == v->cap) v->r = grow(v->r, &v->cap, sizeof *v->r);
+                        v->r[v->n++] = (Rng){lo, hi};
+                    }
+                }
             }
         }
         h = nvn_op_next(h);
@@ -361,7 +367,9 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
-    U.hits++;
+    // per thread, added every 256: U.hits sat in the cache line of U.nreg / U.reg that every chunk thread reads here
+    static _Thread_local uint32_t tl_hits;
+    if (++tl_hits >= 256) __atomic_fetch_add(&U.hits, tl_hits, __ATOMIC_RELAXED), tl_hits = 0;
     if (ulog) log_add(&ulog->hit, &ulog->nhit, &ulog->chit, i), log_add(&ulog->hpos, &ulog->nhpos, &ulog->chpos, (int)vk_exec_op_pos());
     return 1;
 }

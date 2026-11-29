@@ -251,6 +251,47 @@ static int auto_want(uint64_t obj) {
     return iv > OUT_OF_RACE_MAX && race_scene_on() ? iv : 0;
 }
 
+// MKW_FPS=mix (a test, 28/11/2026): in a race each frame steps the game 2 or 3 ticks (30 or 20 fps), whichever keeps
+// game time with real time, so a PC that makes 25-29 fps runs the race at 1.00x at that rate instead of 30 in slow
+// motion (0.84x at 4 players on the Steam Machine) or a fixed 20. debt: real time minus game time since the race began,
+// paid with a 3 when it passes half a tick. The pacer (nvn_api_obj.c pace) keeps its phase when a frame is late by
+// less than its period, so a 3 after late 2s is shown on time. Out of a race 30, as MKW_FPS=30. Frame generation
+// "auto" makes 2 pictures of a 2 and 3 of a 3: 60 even on a 60 Hz screen (vk_framegen.c fits).
+static int mix_interval(void) {
+    static uint64_t last, log_at;
+    static int64_t debt;
+    static int prev, frames, highs;
+    int n = frame_logic_hz(), lo = (2 * n + 30) / 60, hi = (3 * n + 30) / 60;
+    int64_t tick = 1000000000ll / n;
+    uint64_t now = kern_now_ns();
+    if (!race_scene_on()) {
+        last = 0, debt = 0, prev = lo;
+        return lo;
+    }
+    if (last) {
+        int64_t real = (int64_t)(now - last), game = (int64_t)prev * tick;
+        if (real < 4 * hi * tick) debt += real - game;   // a load or a hitch is not caught up
+        // A frame as long as its game time to the half millisecond waited for its slot: the pacer had no lateness to
+        // pay, whatever the sum says (a reset of its phase dropped it, or the acquire waited a whole period). Kept,
+        // the sum held 10-30 ms and every frame went at 3 with frame generation on (s31_mix_fga: 20.0 fps).
+        if (real - game < 500000 && game - real < 500000 && debt > 0) debt = 0;
+        if (debt < -hi * tick) debt = -hi * tick;
+        if (debt > 4 * hi * tick) debt = 4 * hi * tick;
+    } else {
+        log_at = now;
+    }
+    last = now;
+    int iv = debt > tick / 2 ? hi : lo;
+    frames++, highs += iv == hi;
+    if (now - log_at >= 5000000000ull) {
+        double secs = (now - log_at) / 1e9;
+        rt_log("game: mix: %d of %d frames at 20 fps, %.1f fps, debt %.1f ms", highs, frames, frames / secs, debt / 1e6);
+        log_at = now, frames = highs = 0;
+    }
+    prev = iv;
+    return iv;
+}
+
 // The game thread, once per frame: MKW_FPS into the fixed interval, then the game's own function. saved: the game's
 // value before the first forced frame, put back with MKW_FPS=game.
 static void host_frame_update(Cpu *c) {
@@ -280,6 +321,7 @@ static void host_frame_update(Cpu *c) {
     int want = opening                       ? (n + 59) / 60
              : movie || !strcmp(fps, "game") ? (n != 60 ? auto_want(c->x[0]) : 0)
              : !strcmp(fps, "auto")          ? auto_want(c->x[0])
+             : !strcmp(fps, "mix")           ? mix_interval()
                                              : fixed_interval(fps, n);
     // 20 and 15 only in a race (race_scene.c): menus and loads go at 30 at most, as on the console (Adrià 15/11/2026);
     // a menu counting in 1/60 s steps risks at 3 or 4 what the cup opening showed
