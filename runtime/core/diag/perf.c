@@ -239,12 +239,47 @@ int rt_ab(void) {
     return (k == 1 || k == 2) != invert;
 }
 
+// rt_knob's "players": the switches set so, each with its list MKW_<name>_PLAYERS (default "1,1,0,0"). The view count
+// comes from vk_exec_views (1 before the first race frame); a switch read per submission follows it from there.
+#define KNOB_PLAYERS_MAX 16
+static char knob_players[KNOB_PLAYERS_MAX][64];
+static int nknob_players;
+
 int rt_knob(const char *name, const char *def) {
     char key[64];
     snprintf(key, sizeof key, "MKW_%s", name);
     const char *e = cfg_get(key);
     if (!e || !*e) e = def;
+    if (!strcmp(e, "players")) {
+        for (int i = 0; i < nknob_players; i++)
+            if (!strcmp(knob_players[i], key)) return 4 + i;
+        if (nknob_players < KNOB_PLAYERS_MAX) {
+            snprintf(knob_players[nknob_players], sizeof knob_players[0], "%s_PLAYERS", key);
+            rt_log("perf: %s by the players (%s = %s)", key, knob_players[nknob_players],
+                   cfg_get(knob_players[nknob_players]) ? cfg_get(knob_players[nknob_players]) : "1,1,0,0");
+            return 4 + nknob_players++;
+        }
+        rt_log("perf: %s = players: more than %d such switches, taken as on", key, KNOB_PLAYERS_MAX);
+        return 1;
+    }
     return !strcmp(e, "ab") ? 2 : !strcmp(e, "ba") ? 3 : strcmp(e, "0") != 0;
+}
+
+int rt_knob_players_on(int mode) {
+    int i = mode - 4;
+    if (i < 0 || i >= nknob_players) return 1;
+    int n = vk_exec_views();
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
+    const char *l = cfg_get(knob_players[i]);
+    if (!l || !*l) l = "1,1,0,0";
+    for (int k = 1; k < n && l; k++) {
+        l = strchr(l, ',');
+        if (l) l++;
+    }
+    if (!l) return 0;   // a shorter list: off for more players
+    while (*l == ' ') l++;
+    return *l != '0' && *l != ',' && *l != 0;
 }
 
 // MKW_ONE_PER_CORE=1: the process keeps the first logical processor of each physical core, so busy threads (the

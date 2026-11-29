@@ -489,7 +489,7 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
                 draws++, P.wdraws = draws;
                 if (P.pipe_now && !(draws & 31) && P.sent < P.avail) send_ready(0);   // the chunks done meanwhile
                 if (P.head_now ? 0 : P.cut_op ? 0 : P.cut ? draws == P.cut
-                             : ++in_chunk >= 2 * chunk_size(P.nch - 1, C) && P.inpass && P.nch + P.qleft < MAX_CHUNKS && !P.dc_img)
+                             : ++in_chunk >= 2 * chunk_size(P.nch - 1, C) && RT_KNOB_ON(P.inpass) && P.nch + P.qleft < MAX_CHUNKS && !P.dc_img)
                     P.plan_ops++, in_chunk = 0, chunk_add(&p, w), P.plan_ops--, P.n_inpass += !P.cut;
             } else if (!vk_exec_state_op(w, h->op, a) && !vk_exec_bind_state(w, h->op, a)) {
                 vk_exec_xfer_state(w, h->op, a);
@@ -705,7 +705,7 @@ static void setup(void) {
     // MKW_REPLAY_PAR_INPASS=0 (a measurement): no cut inside a pass, only where the target changes. Those cuts store
     // and load the pass's targets again behind a full barrier (pab3); with them the GPU went +1.6-1.9 ms a frame on the
     // 660M (cut2) and +3 on the GTX 1050 Ti (wpar1).
-    P.inpass = rt_knob("REPLAY_PAR_INPASS", "1") != 0;
+    P.inpass = rt_knob("REPLAY_PAR_INPASS", "1");   // "ab": cuts in the B blocks (RT_KNOB_ON at the cut)
     P.precheck = rt_knob("REPLAY_PAR_PRECHECK", "1") != 0;
     // MKW_REPLAY_PAR_PIPE (default 1; "ab"; 0: the walk in full first, as before 16/11/2026): each chunk handed out
     // to the threads, and sent when ready, as soon as the walk is past its end (publish).
