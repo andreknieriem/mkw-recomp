@@ -401,6 +401,7 @@ static void mem_barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessF
 // over the world map menu, run-bc7-0 to run-bc7-3: at least 16 textures each). Each is one chunk (CHUNK_OUT) and is
 // freed with its upload batch.
 static VmaAllocator svma_;
+static PlatOnce svma_once = PLAT_ONCE_INIT;   // reset by vk_astc_release (MKW-THWOMP c4abd89c, MIT)
 
 static void svma_init(void *arg) {
     (void)arg;
@@ -411,8 +412,7 @@ static void svma_init(void *arg) {
 }
 
 static VmaAllocator svma(void) {
-    static PlatOnce once = PLAT_ONCE_INIT;
-    plat_once(&once, svma_init, NULL);
+    plat_once(&svma_once, svma_init, NULL);
     return svma_ ? svma_ : vk_ctx()->vma;
 }
 
@@ -427,6 +427,29 @@ static VmaAllocator svma(void) {
 static VkBuffer fx_buf;
 static VmaAllocation fx_alloc;
 static int fx_tried;
+// vk_texpre.c write-back (MKW_TEXPRE_WRITEBACK): the next vk_astc_record also copies the BC blocks its encoder wrote into
+// this host-visible buffer, the regions one after the other (the layout vk_texpre_load_bc fills). The caller holds the
+// upload lock from vk_astc_bc_readback to vk_astc_bc_readback_take.
+static VkBuffer bc_back;
+static VkDeviceSize bc_back_bytes;
+void vk_astc_bc_readback(VkBuffer buf) { bc_back = buf, bc_back_bytes = 0; }
+VkDeviceSize vk_astc_bc_readback_take(void) {
+    VkDeviceSize n = bc_back_bytes;
+    bc_back = VK_NULL_HANDLE, bc_back_bytes = 0;
+    return n;
+}
+
+// What those blocks depend on besides the texture's own bytes, as one number: the decoder's and both encoders' programs
+// and the decoder's tables. The write-back puts it in its files' names, so a change of any of them leaves the files of
+// before unused. The SPIR-V is the committed one (runtime/gfx/vk/spv, tools/shaders/embed_spv.py): every build of one
+// commit gives the same number.
+uint32_t vk_astc_encoder_id(void) {
+    uint64_t h[] = {vk_texpre_hash(astc_decode_spv, sizeof astc_decode_spv), vk_texpre_hash(bc7_encode_spv, sizeof bc7_encode_spv),
+                    vk_texpre_hash(bc1_encode_spv, sizeof bc1_encode_spv), vk_texpre_hash(wunq_data, sizeof wunq_data),
+                    vk_texpre_hash(wunq_off, sizeof wunq_off),             vk_texpre_hash(cunq_data, sizeof cunq_data),
+                    vk_texpre_hash(cunq_off, sizeof cunq_off)};
+    return (uint32_t)vk_texpre_hash(h, sizeof h);
+}
 
 // Scratch per vk_astc_record: texels of at most this many bytes at a time (or one region, when larger), so a large
 // texture array (169 M texels, 677 MB as RGBA8, on monsters2) does not need its whole RGBA8 copy as scratch.
@@ -479,20 +502,22 @@ static VkAstcRegion *split_regions(const VkAstcRegion *rg, int n, uint32_t bw, u
 }
 
 static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg, int n, uint32_t bw, uint32_t bh,
-                       int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback);
+                       int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback, VkBuffer bcback);
 
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback) {
     (void)src_size;
     int m = n;
     VkAstcRegion *split = split_regions(rg, n, bw, bh, &m);
-    int ok = astc_record(cb, src, split ? split : rg, m, bw, bh, srgb, img, aspect, bc7, readback);
+    VkBuffer bb = bc_back;
+    bc_back = VK_NULL_HANDLE;
+    int ok = astc_record(cb, src, split ? split : rg, m, bw, bh, srgb, img, aspect, bc7, readback, bb);
     free(split);
     return ok;
 }
 
 static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg, int n, uint32_t bw, uint32_t bh,
-                       int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback) {
+                       int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback, VkBuffer bcback) {
     static volatile int32_t n_fail;
     VkCtx *c = vk_ctx();
     if (!c || !vk_astc_gpu() || bw < 4 || bh < 4 || bw > 12 || bh > 12) return 0;
@@ -645,6 +670,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
         }
         if (slot >= 0)
             vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)slot + 1);
+        VkDeviceSize chunk_bc = 0;   // this chunk's BC bytes, at cap_in + cap_out
         if (enc) {   // RGBA8 texels -> BC7 or BC1 blocks, copied instead of the texels
             mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
@@ -669,10 +695,16 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
                 }
                 ob2 += region_out(r), eb += region_bc(r, blk);
             }
+            chunk_bc = eb;
         }
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
+        if (bcback && chunk_bc) {   // the blocks also go to the write-back buffer (the barrier before the image copy covers it)
+            VkBufferCopy bcc = {cap_in + cap_out, bc_back_bytes, chunk_bc};
+            vkCmdCopyBuffer(cb, sb, bcback, 1, &bcc);
+            bc_back_bytes += chunk_bc;
+        }
         if (readback) {
             VkBufferCopy rc = {cap_in, rb_off, out};
             vkCmdCopyBuffer(cb, sb, readback, 1, &rc);
@@ -680,7 +712,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
         }
         i0 = i1;
     }
-    if (readback)
+    if (readback || bcback)
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
                     VK_ACCESS_2_HOST_READ_BIT);
     if (whole >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)whole + 1);
@@ -717,6 +749,8 @@ void vk_astc_release(void) {
         if (G.tab) vmaDestroyBuffer(c->vma, G.tab, G.tab_alloc);
         if (fx_buf) vmaDestroyBuffer(svma(), fx_buf, fx_alloc);
     }
+    // the scratch allocator outlived the device: a second device (probes, a restart) got the stale one
+    if (svma_) { vmaDestroyAllocator(svma_); svma_ = NULL; svma_once = (PlatOnce)PLAT_ONCE_INIT; }
     fx_buf = VK_NULL_HANDLE, fx_alloc = NULL, fx_tried = 0;
     memset(&G.dsl, 0, sizeof G - offsetof(__typeof__(G), dsl));
     G.dev = VK_NULL_HANDLE;

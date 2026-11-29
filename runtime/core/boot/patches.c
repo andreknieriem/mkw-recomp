@@ -1253,8 +1253,20 @@ static void output_size(const RtGame *g) {
             // lines / 0.65 docked, #512) and the photo mode's 1.5 x Screen supersample (#515 #545 #687, 2880x1620 at
             // 1080) were clipped to the corner, a x1.5 zoom (p515a/p515b, 26/11/2026: the same photo with the output
             // at 3840x2160 came out right). So the textures hold 1/0.65 of the lines, 8K at most.
+            uint64_t screen = (uint64_t)wh[0] * wh[1];
             for (int k = 0; k < 2; k++) wh[k] = ((uint32_t)ceil(wh[k] / OUTPUT_SCENE_SCALE) + 1) & ~1u;
             if (wh[1] > 4320) wh[0] = wh[0] * 4320u / wh[1] & ~1u, wh[1] = 4320;
+            // No more pixels than the game's own output (3840x2160), or than the screen's lines when those are more:
+            // every 0.1.19 log with 3940x2216 (1440 lines) grew 1.5 MB a frame a player until Windows ran out of
+            // commit (80-112 GB, #961 #967 #467), and none at 2954x1662 (1080, the same RX 9070 XT).
+            // At 1440 the photo mode's 1.5 x Screen is 3840x2160 itself. MKW_OUTPUT_CAP=0: uncapped, to measure.
+            uint64_t cap = (uint64_t)native * 16 / 9 * native, have = (uint64_t)wh[0] * wh[1];
+            if (screen > cap) cap = screen;
+            const char *capk = cfg_get("MKW_OUTPUT_CAP");
+            if (have > cap && !(capk && !strcmp(capk, "0"))) {
+                double s = sqrt((double)cap / (double)have);
+                for (int k = 0; k < 2; k++) wh[k] = ((uint32_t)lround(wh[k] * s) + 1) & ~1u;   // 3940x2216: 3840x2160
+            }
         }
         output_wh[0] = wh[0], output_wh[1] = wh[1];
         memcpy((void *)(uintptr_t)(g->patch_page + OUTPUT_SIZE), wh, sizeof wh);

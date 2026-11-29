@@ -100,6 +100,9 @@ typedef struct SparseImg {
 } SparseImg;
 
 static PlatMutex sp_lock = PLAT_MUTEX_INIT;
+typedef struct { VkBuffer buf; VkDeviceSize off, size; uint8_t *texels; } SlotFill;   // NULL texels: zeros
+static SlotFill *fills;   // sp_lock: queued by slot_get, recorded by fills_drain
+static int nfills, cfills;
 static SparseImg *images;
 static nvn_hmap slots = {.klen = sizeof(SlotKey)};
 static nvn_hmap cap_pending = {.klen = sizeof(SlotKey)};   // runtime/gfx/cap: SlotKey -> saved texels
@@ -355,20 +358,41 @@ static Slot *slot_get(VkCtx *c, const SparseImg *s, uint64_t pa, uint32_t sub, L
     // made (a slot no binding names is freed once the GPU is past it, which depends on timing, and may come back).
     uint8_t *saved = cap_pending.n ? nvn_hm_get(&cap_pending, &k) : NULL;
     if (!reused && !saved) return sl;   // zero from the block's fill (new_block)
-    VkCommandBuffer cb = vk_upload_begin();
-    if (saved) {
-        VkBuffer sb;
-        uint8_t *map = vk_staging(s->slot_size, &sb, NULL);
-        memcpy(map, saved, s->slot_size);
-        VkBufferCopy cp = {0, (VkDeviceSize)i * s->slot_size, s->slot_size};
-        vkCmdCopyBuffer(cb, sb, b->buf, 1, &cp);
-        sl->written = 1;
-    } else {
-        vkCmdFillBuffer(cb, b->buf, (VkDeviceSize)i * s->slot_size, s->slot_size, 0);
-    }
-    vkCmdPipelineBarrier2(cb, &fill_dep);
-    vk_upload_end();
+    // Recorded by fills_drain once sp_lock is let go: vk_upload_begin takes cmd_lock, and sp_lock -> cmd_lock closed a
+    // cycle with cmd_lock -> queue lock (vk_upload_flush) and queue lock -> sp_lock (vk_sparse_order): #968, three threads
+    // stopped in the menu after a race (RX 9070 XT).
+    if (nfills == cfills) grow((void **)&fills, &cfills, sizeof *fills);
+    uint8_t *copy = NULL;
+    if (saved && (copy = malloc(s->slot_size))) memcpy(copy, saved, s->slot_size);
+    fills[nfills++] = (SlotFill){b->buf, (VkDeviceSize)i * s->slot_size, s->slot_size, copy};
+    if (copy) sl->written = 1;
     return sl;
+}
+
+// The slot fills slot_get queued (zeros for a reused slot, a capture's texels), recorded after sp_lock is let go; the
+// caller returns to the game after this, so the game's next submission comes after the fill's upload batch.
+static void fills_drain(void) {
+    plat_mutex_lock(&sp_lock);
+    SlotFill *f = fills;
+    int n = nfills;
+    fills = NULL, nfills = cfills = 0;
+    plat_mutex_unlock(&sp_lock);
+    for (int k = 0; k < n; k++) {
+        VkCommandBuffer cb = vk_upload_begin();
+        if (f[k].texels) {
+            VkBuffer sb;
+            uint8_t *map = vk_staging(f[k].size, &sb, NULL);
+            memcpy(map, f[k].texels, f[k].size);
+            VkBufferCopy cp = {0, f[k].off, f[k].size};
+            vkCmdCopyBuffer(cb, sb, f[k].buf, 1, &cp);
+            free(f[k].texels);
+        } else {
+            vkCmdFillBuffer(cb, f[k].buf, f[k].off, f[k].size, 0);
+        }
+        vkCmdPipelineBarrier2(cb, &fill_dep);
+        vk_upload_end();
+    }
+    free(f);
 }
 
 static void slot_unref(Slot *sl) {
@@ -712,7 +736,9 @@ int vk_sparse_create(const VkImageCreateInfo *ci0, const nvn_texdesc *d, uint64_
             bind_range(c, s, lo, lo + (uint64_t)s->tiles_x[l] * s->tiles_y[l] * PAGE);
         }
     int64_t ni = n_images, ns = n_slots;
+    int pending = nfills;
     plat_mutex_unlock(&sp_lock);
+    if (pending) fills_drain();
     if (ni <= 16 || !(ni & (ni - 1)))
         rt_log("vk: sparse image %lld: %#llx %ux%u layers %u VkFormat %d, NVN tile %ux%u (%u levels, %u pages a layer), "
                "Vulkan block %ux%u of %llu bytes, mip tail from level %u, %llu MiB of address space; %lld slots live",
@@ -778,7 +804,9 @@ void vk_sparse_remap(uint64_t lo, uint64_t size) {
     VkCtx *c = vk_ctx();
     for (SparseImg *s = images; s; s = s->next)
         if (lo < s->addr + s->size && s->addr < lo + size) bind_range(c, s, lo, lo + size);
+    int pending = nfills;
     plat_mutex_unlock(&sp_lock);
+    if (pending) fills_drain();
 }
 
 // Eglantine (d4ee7fcd51) found 13-26% of MKW's sparse terrain blocks written and nine layer pools never written: this

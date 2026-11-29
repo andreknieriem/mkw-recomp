@@ -547,6 +547,19 @@ void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     if (f) fclose(f);
 }
 
+void plat_commit_info(uint64_t *used_mib, uint64_t *limit_mib) {
+    *used_mib = *limit_mib = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return;
+    char line[128];
+    unsigned long long k;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "CommitLimit: %llu kB", &k) == 1) *limit_mib = k >> 10;
+        else if (sscanf(line, "Committed_AS: %llu kB", &k) == 1) *used_mib = k >> 10;
+    }
+    fclose(f);
+}
+
 void plat_process_memory(uint64_t *resident, uint64_t *private_bytes) {
     *resident = *private_bytes = 0;
     FILE *f = fopen("/proc/self/status", "r");

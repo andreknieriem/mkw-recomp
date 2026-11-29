@@ -25,6 +25,7 @@ typedef struct Tex {
     VmaAllocation alloc;          // own memory; NULL when bound into pool memory
     VmaAllocation bound_to;       // the pool memory it is bound into
     uint32_t wgen;                // page generation of the last upload check
+    uint64_t texpre_ticket;       // vk_texpre.c: the queued cache read that filled it (0 none), checked by make_fresh
     uint32_t checked;             // submit_epoch of the last check from a draw binding
     uint32_t seen;                // submit_epoch of the last lookup of any kind (evict_idle: idle since then)
     int uploaded, released;
@@ -104,6 +105,7 @@ void tex_gen_bump(uint64_t addr);
 void make_key(const tex_t *t, TexKey *k);
 int same_but_swizzle(const TexKey *a, const TexKey *b);
 int tex_mirrored(const tex_t *t);
+void vk_tex_dup_note(const Tex *e);   // vk_tex_dup.c: a first upload's storage, for MKW_TEX_DUP
 void log_limited(volatile int32_t *n, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst,
              VkAccessFlags2 da);

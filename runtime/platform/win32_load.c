@@ -254,6 +254,13 @@ void plat_mem_info(float *used_mb, float *total_mb, float *proc_mb) {
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) *proc_mb = (float)(pmc.WorkingSetSize >> 20);
 }
 
+void plat_commit_info(uint64_t *used_mib, uint64_t *limit_mib) {
+    MEMORYSTATUSEX ms = {.dwLength = sizeof ms};
+    *used_mib = *limit_mib = 0;
+    if (GlobalMemoryStatusEx(&ms))   // ullTotalPageFile is the commit limit, RAM included
+        *limit_mib = ms.ullTotalPageFile >> 20, *used_mib = (ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20;
+}
+
 void plat_process_memory(uint64_t *resident, uint64_t *private_bytes) {
     PROCESS_MEMORY_COUNTERS_EX pm = {.cb = sizeof pm};
     *resident = *private_bytes = 0;
