@@ -106,6 +106,8 @@ static void thaw_locked(uint64_t r, int why) {
 
 static void untrap_range_locked(uint64_t a, uint64_t n);
 
+int mem_frozen_locked(uint64_t a) { return a < RT_ADDRESS_LIMIT && frz[a >> FRZ_SHIFT]; }
+
 void mem_thaw_regions_locked(uint64_t a, uint64_t n) {   // memory_int.h
     for (uint64_t r = a >> FRZ_SHIFT; n && r <= (a + n - 1) >> FRZ_SHIFT; r++) thaw_locked(r, 2);
 }

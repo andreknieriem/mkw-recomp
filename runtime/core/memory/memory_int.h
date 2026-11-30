@@ -12,6 +12,7 @@ extern int64_t mem_early_pages;           // frz_lock: pages watched now
 int watched(uint64_t addr, uint64_t size);
 int mem_trap_init(void);                  // the trap map; 0 when traps are unavailable (Windows)
 uint64_t mem_early_release_locked(uint64_t a, int access);   // the fence to wait for once unlocked, 0 none
+int mem_frozen_locked(uint64_t a);   // frz_lock held: the write-watch region of a is frozen (its pages read-only)
 void mem_thaw_regions_locked(uint64_t a, uint64_t n);   // frz_lock held: no region over [a, a+n) stays frozen
 void mem_base_fill_locked(uint64_t p);   // frz_lock held: a base-trapped page copied to its base, then writable
 void mem_spill_fill_locked(uint64_t p, int why);   // frz_lock held: a spilled page (and the next ones) back from the
