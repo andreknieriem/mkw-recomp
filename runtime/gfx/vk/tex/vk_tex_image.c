@@ -708,8 +708,32 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
         ci.usage = usage &= ~optional[i];
         if (optional[i] == VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) fb_usage = 0;
     }
+    // The create info packed as a shape: two images of the same shape could share a recycled VkImage and its memory.
+    // The census (MKW_TEX_TIMING, tex_lock held: the released list is its): how many creates matched a released
+    // entry's shape, so a recycler would have skipped vkCreateImage and the allocation. Why: a storm track streams
+    // waves of new textures while old ones release, and the burst frame's cost is creation, not copying (storm3,
+    // 01/12/2026, RTX 3060: create 962 ms of which vkCreateImage and binds 943, uploads 130; ~2 ms per image).
+    uint64_t s0 = ((uint64_t)ci.format << 40) | ((uint64_t)(ci.usage & 0xFFFFFu) << 20) |
+                  ((uint64_t)(ci.flags & 0xFFFFu) << 4) | (uint64_t)(ci.imageType & 0xFu);
+    uint64_t s1 = ((uint64_t)(w & 0xFFFFu) << 48) | ((uint64_t)(h & 0xFFFFu) << 32) |
+                  ((uint64_t)(ci.extent.depth & 0xFFFu) << 20) | ((uint64_t)(ci.arrayLayers & 0xFFFu) << 8) |
+                  ((uint64_t)(ci.mipLevels & 0x1Fu) << 3) | (uint64_t)(ci.samples & 0x7u);
+    if (tex_tt_on) {
+        static uint64_t sc_creates, sc_hits, sc_hit_bytes;
+        sc_creates++;
+        for (Tex *r = rel_head; r; r = r->rel_next)
+            if (r->alloc && r->shape[0] == s0 && r->shape[1] == s1) {
+                sc_hits++, sc_hit_bytes += r->rel_bytes;
+                break;
+            }
+        if (sc_creates >= 64 && !(sc_creates & (sc_creates - 1)))
+            rt_log("vk: tex shape census: %llu creates, %llu matched a released entry's shape (%.1f MiB of their "
+                   "memory; %d released now) (MKW_TEX_TIMING)",
+                   (unsigned long long)sc_creates, (unsigned long long)sc_hits, sc_hit_bytes / 1048576.0, nreleased);
+    }
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
+    e->shape[0] = s0, e->shape[1] = s1;
     e->key = *k;
     e->checked = e->seen = submit_epoch;   // new: not idle (evict_idle)
     e->t = *t;
