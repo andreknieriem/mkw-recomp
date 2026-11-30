@@ -41,9 +41,9 @@ struct UsnapTake {
     uint8_t *bytes;
 };
 
-static _Thread_local UsnapTake *pending;
-static int x_vbuf;
-static void take_extra(UsnapTake *t, const uint64_t *handles, int n);   // MKW_USNAP_CMP_X   // vk_usnap_take_use: the replay thread's next submission's take
+static _Thread_local UsnapTake *pending;   // vk_usnap_take_use: the replay thread's next submission's take
+static int x_vbuf;   // MKW_USNAP_CMP_X=2: vertex buffers too (none changed in a 2-player race)
+static void take_extra(UsnapTake *t, const uint64_t *handles, int n);   // MKW_USNAP_CMP_X
 
 static int cmp_on = -1;
 
@@ -93,8 +93,6 @@ static void xr_add(XRng **v, int *n, int *cap, uint64_t a, uint64_t size, int ki
         rt_fatal("vk_usnap: out of memory (cmp x)");
     (*v)[(*n)++] = (XRng){a, a + size, 0, kind};
 }
-
-static int x_vbuf;   // MKW_USNAP_CMP_X=2: vertex buffers too (none changed in a 2-player race)
 
 static int xr_cmp(const void *a, const void *b) {
     const XRng *x = a, *y = b;
