@@ -444,6 +444,7 @@ typedef struct {
     void *reg;          // RI_TEXREG: the view (NULL none) and RI_SAMPREG: the sampler state, copies the item owns
     int id;             // RI_TEXREG, RI_SAMPREG: the slot
     uint32_t reg_at;    // RI_SUBMIT with MKW_REG_LATE: the texture registrations made before it (vk_tex_reg_limit)
+    uint64_t frame_at;  // RI_SUBMIT: game_frames when it was queued (replay_lag_note)
 } ReplayItem;
 #define RQ_CAP 8192   // a frame queues 1 submit and 1 present, up to a few hundred releases and, with
                      // MKW_REG_QUEUED, its texture and sampler registrations
@@ -648,6 +649,26 @@ static void replay_core(void) {
 // MKW_REPLAY_DELAY_US (a measurement, default 0): the replay thread waits that long before each
 // submission, so a capture's replay (--replay with MKW_REPLAY_ASYNC=1) restores the memory the game wrote after a submit
 // while that submit is still to be recorded, as the game's threads do in a run.
+
+// How far the recording runs behind the game (replay_main, per submission): the time from its submit (queue) to the
+// start of its recording and the game frames presented meanwhile, logged every 10 s. Per-frame data the game rewrites
+// a frame later is read stale once a submission's recording starts a frame or more after it (the shadow flicker).
+static void replay_lag_note(const ReplayItem *it) {
+    static uint64_t t0, n, ns_sum, ns_max, fr_sum, fr_max, fr2;
+    uint64_t now = plat_now_ns(), ns = now - it->queued;
+    uint64_t fr = __atomic_load_n(&game_frames, __ATOMIC_RELAXED) - it->frame_at;
+    if (!t0) t0 = now;
+    n++, ns_sum += ns, fr_sum += fr, fr2 += fr >= 2;
+    if (ns > ns_max) ns_max = ns;
+    if (fr > fr_max) fr_max = fr;
+    if (now - t0 >= 10000000000ull) {
+        rt_log("vk: replay lag: %llu submissions, submit to recording %.1f ms avg (max %.1f), %.2f game frames avg "
+               "(max %llu, %.1f%% 2 or more)", (unsigned long long)n, ns_sum / 1e6 / n, ns_max / 1e6,
+               (double)fr_sum / n, (unsigned long long)fr_max, 100.0 * fr2 / n);
+        t0 = now, n = ns_sum = ns_max = fr_sum = fr_max = fr2 = 0;
+    }
+}
+
 static void replay_main(void *arg) {
     (void)arg;
     perf_replay_thread();
@@ -686,6 +707,7 @@ static void replay_main(void *arg) {
             __atomic_store_n(&vk_replay_submit, it.submit_no, __ATOMIC_RELAXED);   // shadow syncs apply captures up to it
             vk_tl_replay(it.value, 0);
             vk_tex_reg_limit = it.reg_at;
+            replay_lag_note(&it);
             vk_usnap_take_use(it.take);
             uint64_t f = submit_sync(it.h, it.n);
             vk_usnap_take_use(NULL);   // frees it if the recording did not begin with it
@@ -769,6 +791,7 @@ static uint64_t replay_enqueue(ReplayItem *it) {
     it->value = it->kind == RI_SUBMIT || it->kind == RI_PRESENT ? vk_sync_reserve() : 0;   // the others signal nothing
     if (it->kind == RI_SUBMIT && reg_late()) it->reg_at = vk_texture_reg_serial();
     if (it->kind == RI_SUBMIT) vk_tl_sub(it->value);   // before the replay thread can take it
+    if (it->kind == RI_SUBMIT) it->queued = plat_now_ns(), it->frame_at = game_frames;
     rq[(rq_head + rq_n) % RQ_CAP] = *it;
     rq_n++;
     plat_cond_broadcast(&rcv);
