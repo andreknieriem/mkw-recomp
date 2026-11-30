@@ -881,6 +881,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (sd_t0) sd_e = kern_now_ns() - sd_e;
     if (n) ex->recorded += vk_texture_eager_wb(ex->cb, fence);   // targets the CPU reads at the fence, into staging
     if (n && rec_diff_on > 0) rec_diff_end();
+    vk_mem_count_flush();   // MKW_COUNT_LOCAL: what this thread counted of the submission
     views_release(ex);
     ex->cb = VK_NULL_HANDLE;
     if (op_timing > 0) op_tsc[OPX_END] += plat_cycles() - b0, op_cnt[OPX_END]++;

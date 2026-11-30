@@ -670,8 +670,10 @@ static int snap_full(const uint64_t *handles, int n, uint64_t fence, UsnapTake *
     return 1;
 }
 
+static void hits_flush(void);
 void vk_usnap_end(uint64_t fence) {
     p2_join();
+    hits_flush();
     if (U.arena) vk_completion_add(fence, arena_done, U.arena), U.arena = NULL;
     if (H.arena) vk_completion_add(fence, arena_done, H.arena), H.arena = NULL;
     H.nreg = 0;
@@ -692,6 +694,18 @@ static int first_in(const Reg *reg, int nreg, uint64_t a) {
 }
 static int first_above(uint64_t a) { return first_in(U.reg, U.nreg, a); }
 
+// MKW_COUNT_LOCAL (vk_mem_log.c): a hit is counted by its thread and added to U.hits when the thread's chunk
+// (vk_usnap_log(NULL)) or the submission (vk_usnap_end) ends: U.hits++ was a write to one shared line at each of a
+// draw's uniform bindings, from every chunk thread.
+static _Thread_local uint64_t hits_t;
+static inline void hit_count(void) {
+    if (vk_count_local()) hits_t++;
+    else U.hits++;
+}
+static void hits_flush(void) {
+    if (hits_t) __atomic_fetch_add(&U.hits, hits_t, __ATOMIC_RELAXED), hits_t = 0;
+}
+
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out) {
     if (!U.on || !n) return 0;
     if (split_now) {   // the head, on the replay thread: from the first batch until the whole snapshot is there
@@ -700,7 +714,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
             const Reg *r = i < H.nreg ? &H.reg[i] : NULL;
             if (r && r->drop_at > vk_exec_op_pos() && addr >= r->lo && addr + n <= r->hi && !((r->off + addr - r->lo) % align)) {
                 *out = (VkDescriptorBufferInfo){H.arena->buf, r->off + (addr - r->lo), n};
-                U.hits++;
+                hit_count();
                 return 1;
             }
         }
@@ -716,9 +730,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
     uint64_t off = r->off + (addr - r->lo);
     if (off % align) return 0;
     *out = (VkDescriptorBufferInfo){U.arena->buf, off, n};
-    // per thread, added every 256: U.hits sat in the cache line of U.nreg / U.reg that every chunk thread reads here
-    static _Thread_local uint32_t tl_hits;
-    if (++tl_hits >= 256) __atomic_fetch_add(&U.hits, tl_hits, __ATOMIC_RELAXED), tl_hits = 0;
+    hit_count();
     if (ulog) log_add(&ulog->hit, &ulog->nhit, &ulog->chit, i), log_add(&ulog->hpos, &ulog->nhpos, &ulog->chpos, (int)vk_exec_op_pos());
     return 1;
 }
@@ -748,7 +760,10 @@ static void log_add(int **a, int *n, int *cap, int v) {
     (*a)[(*n)++] = v;
 }
 
-void vk_usnap_log(VkUsnapLog *l) { ulog = l; }
+void vk_usnap_log(VkUsnapLog *l) {
+    ulog = l;
+    if (!l) hits_flush();   // (a chunk's end)
+}
 int vk_usnap_regions(void) { return U.on ? (p2_join(), U.nreg) : 0; }
 uint64_t vk_usnap_drop_at(int region) { return __atomic_load_n(&U.reg[region].drop_at, __ATOMIC_ACQUIRE); }
 

@@ -630,6 +630,7 @@ static void chunk_record(int k, int t, int again) {
     // Ended here, on the thread whose pool it comes from: the replay thread that submits it must not touch it, as this
     // thread may then be recording its next chunk from the same pool (vk_sync_split_with).
     vkEndCommandBuffer(c->cb);
+    vk_mem_count_flush();   // MKW_COUNT_LOCAL: this chunk's census counts
     vk_exec_cond_use(NULL, 0);
     vk_completion_defer(NULL);
     vk_exec_frame_cur = &vk_exec_frame_all;

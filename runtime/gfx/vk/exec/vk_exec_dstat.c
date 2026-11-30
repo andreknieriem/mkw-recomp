@@ -18,6 +18,32 @@
 
 DrawRecent recent[RECENT_N];   // recent_note (vk_draw_internal.h)
 volatile uint32_t recent_at;
+// MKW_COUNT_LOCAL: the recording threads' own rings, in the order of their first draw (the replay thread, then the
+// chunk threads); never freed, a thread keeps its ring.
+#define RECENT_THREADS 32
+_Thread_local DrawRecentRing *recent_mine;
+static DrawRecentRing *recent_rings[RECENT_THREADS];
+static int recent_nrings;
+static PlatMutex recent_lock = PLAT_MUTEX_INIT;
+
+DrawRecentRing *recent_thread(void) {
+    DrawRecentRing *g = calloc(1, sizeof *g);
+    plat_mutex_lock(&recent_lock);
+    if (g && recent_nrings < RECENT_THREADS) recent_rings[recent_nrings++] = g;
+    else free(g), g = NULL;   // (more recording threads than rings: this one notes in the shared ring)
+    plat_mutex_unlock(&recent_lock);
+    return recent_mine = g;
+}
+
+static void recent_print(const DrawRecent *r, uint32_t n) {
+    for (uint32_t i = n > RECENT_N ? n - RECENT_N : 0; i < n; i++) {
+        char a[65], b[65] = "";
+        for (int k = 0; k < 32; k++) sprintf(a + 2 * k, "%02x", r[i % RECENT_N].key[0][k]);
+        if (r[i % RECENT_N].has_fs)
+            for (int k = 0; k < 32; k++) sprintf(b + 2 * k, "%02x", r[i % RECENT_N].key[1][k]);
+        rt_log("  %s %s", a, b);
+    }
+}
 
 // What the driver knows of the loss (VK_EXT_device_fault): on RADV the faulting GPU address and its kind, which a
 // player's log lacked (issues #4 and #5: "upload submit failed (-4)" and nothing else). Once per process.
@@ -59,13 +85,18 @@ void vk_exec_recent_log(void) {
     fault_log();
     vk_crumbs_report();
     uint32_t n = __atomic_load_n(&recent_at, __ATOMIC_ACQUIRE), from = n > RECENT_N ? n - RECENT_N : 0;
-    rt_log("vk_exec: the last %u programs drawn or dispatched with (oldest first; prepared SPIR-V keys):", n - from);
-    for (uint32_t i = from; i < n; i++) {
-        char a[65], b[65] = "";
-        for (int k = 0; k < 32; k++) sprintf(a + 2 * k, "%02x", recent[i % RECENT_N].key[0][k]);
-        if (recent[i % RECENT_N].has_fs)
-            for (int k = 0; k < 32; k++) sprintf(b + 2 * k, "%02x", recent[i % RECENT_N].key[1][k]);
-        rt_log("  %s %s", a, b);
+    plat_mutex_lock(&recent_lock);
+    int rings = recent_nrings;
+    plat_mutex_unlock(&recent_lock);
+    if (n || !rings) {
+        rt_log("vk_exec: the last %u programs drawn or dispatched with (oldest first; prepared SPIR-V keys):", n - from);
+        recent_print(recent, n);
+    }
+    for (int t = 0; t < rings; t++) {   // MKW_COUNT_LOCAL: each recording thread's own
+        uint32_t nt = __atomic_load_n(&recent_rings[t]->at, __ATOMIC_ACQUIRE);
+        rt_log("vk_exec: the last %u programs recording thread %d of %d drew or dispatched with (oldest first; prepared "
+               "SPIR-V keys):", nt > RECENT_N ? RECENT_N : nt, t + 1, rings);
+        recent_print(recent_rings[t]->r, nt);
     }
 }
 
