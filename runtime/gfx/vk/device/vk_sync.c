@@ -49,6 +49,9 @@ static uint64_t cur_fence;    // the value of the submission being recorded
 // 5 250 objects waiting for a value no wait could reach.
 static VkSemaphore part_sem;
 static uint64_t part_val;     // newest part value submitted
+static uint64_t marker_v;      // sub_lock: a present's value still to issue after its blit (MKW_PRESENT_DRAIN_LATE)
+static _Thread_local int in_sub;   // this thread holds sub_lock inside vk_sync_submit
+static void before_queue(void);
 // MKW_WB_ORDER (vk_mem_wback.c): a part writing bytes of an earlier submission whose write-back is still to come is
 // handed to the queue once that value is done (done advances after its write-backs ran). The replay thread waits, not
 // the GPU: a GPU wait on a value the CPU signals later made RADV defer the queue's work and a sparse unmap after it
@@ -535,6 +538,7 @@ VkCommandBuffer vk_sync_split_with(const VkCommandBuffer *extra, int nextra) {
     }
     vkEndCommandBuffer(cb);
     if (ss) q1 = kern_now_ns(), ss_ns[SS_SPLIT_END] += q1 - q0, q0 = q1;
+    before_queue();   // MKW_PRESENT_DRAIN_LATE: the queued present's blit and its marker go first
     vk_queue_lock();
     vk_sparse_order(cur_fence, 2);   // its sparse binds first: the uploads may copy into the levels they bind
     vk_queue_unlock();
@@ -557,6 +561,7 @@ VkCommandBuffer vk_sync_split_with(const VkCommandBuffer *extra, int nextra) {
                                      .value = part_val + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
     wb_wait(cur_fence);
     simtrace("s1", cur_fence, 0, 0);   // MKW_SIMTRACE: past the write-back wait
+    before_queue();
     vk_queue_lock();
     simtrace("s2", cur_fence, 0, 0);   // holding the queue
     VkSparseOrder so = vk_sparse_order(cur_fence, 1);   // sparse binds made for it, behind every earlier submission
@@ -604,16 +609,81 @@ uint64_t vk_sync_reserve(void) {
     return v;
 }
 
+// MKW_PRESENT_DRAIN_LATE (vk_backend.c): a present's timeline value (its marker, reserved in queue order) is issued
+// here, not by the present thread's own vk_sync_submit(NULL, 0): the replay records the next submission meanwhile,
+// holding sub_lock, and the present thread taking it as well deadlocked (s104). Set at the hand-off (vk_sync_marker_set),
+// issued by whoever waits for the queued present next (vk_present_drain -> vk_sync_marker_flush): after the blit in
+// queue order, before anything the next submission sends, and before an object released after the present can go
+// (part_sem moves on with it, as with the old empty submission). A bare vkQueueSubmit2: no command buffer, no prologue
+// (it reads nothing), signalling the timeline value and the next part value.
+
+static void marker_issue_locked(void) {   // sub_lock held
+    uint64_t v = marker_v;
+    if (!v) return;
+    marker_v = 0;
+    uint64_t was = __atomic_load_n(&issued, __ATOMIC_ACQUIRE);
+    if (v != was + 1) rt_fatal("vk: present marker %llu after %llu issued", (unsigned long long)v, (unsigned long long)was);
+    VkCtx *c = vk_ctx();
+    VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = c->timeline,
+                                     .value = v, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+                                    {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = part_sem,
+                                     .value = part_val + 1, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT}};
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .signalSemaphoreInfoCount = 2, .pSignalSemaphoreInfos = sig};
+    vk_queue_lock();
+    VkResult r = queue_submit(c->gfx_queue, &si);
+    vk_queue_unlock();
+    vk_tl_queue_submit(v);
+    __atomic_store_n(&queued, v, __ATOMIC_RELEASE);
+    if (r == VK_ERROR_DEVICE_LOST) vk_exec_recent_log();
+    if (r != VK_SUCCESS) rt_fatal("vk: vkQueueSubmit2 of present marker %llu failed (%d)", (unsigned long long)v, (int)r);
+    vk_mem_note_submit(++part_val);
+    if (vk_sim_on()) vk_sim_issue(v);
+    plat_mutex_lock(&st_lock);
+    issued_part = part_val;
+    __atomic_store_n(&issued, v, __ATOMIC_RELEASE);
+    plat_cond_broadcast(&cv_work);
+    plat_mutex_unlock(&st_lock);
+}
+
+void vk_sync_marker_set(uint64_t v) {
+    if (!in_sub) plat_mutex_lock(&sub_lock);
+    if (marker_v) rt_fatal("vk: present marker %llu set with %llu not issued", (unsigned long long)v, (unsigned long long)marker_v);
+    marker_v = v;
+    if (!in_sub) plat_mutex_unlock(&sub_lock);
+}
+
+int vk_sync_marker_pending(void) { return __atomic_load_n(&marker_v, __ATOMIC_RELAXED) != 0; }
+
+void vk_sync_marker_flush(void) {
+    if (!__atomic_load_n(&marker_v, __ATOMIC_RELAXED)) return;   // set and cleared under sub_lock; checked again there
+    if (in_sub) {
+        marker_issue_locked();
+        return;
+    }
+    plat_mutex_lock(&sub_lock);
+    marker_issue_locked();
+    plat_mutex_unlock(&sub_lock);
+}
+
+// Before this thread's submission takes its place in queue order: the queued present's blit, then its marker, go
+// first (MKW_PRESENT_DRAIN_LATE). vk_present_drain waits for the present job and issues the marker (in_sub: here).
+static void before_queue(void) {
+    vk_present_drain_due();
+    if (__atomic_load_n(&marker_v, __ATOMIC_RELAXED)) vk_present_drain();
+}
+
 uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     vk_sync_start();
     VkCtx *c = vk_ctx();
     int ss = (rt_trace & RT_TRACE_PERF) != 0;
     uint64_t q0 = ss ? kern_now_ns() : 0, q1;
     plat_mutex_lock(&sub_lock);
+    in_sub = 1;
     uint64_t c0 = 0;
     if (ss) q1 = kern_now_ns(), __atomic_fetch_add(&ss_ns[SS_LOCK], q1 - q0, __ATOMIC_RELAXED), q0 = q1, c0 = thread_cpu_ns();
     vk_mem_dirty_submit();   // MKW_TRACE=perf: what a mirror would upload before this submit
-    uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1;
+    // a present's marker still to come (MKW_PRESENT_DRAIN_LATE) holds the next value: this submission signals the one after
+    uint64_t fence = __atomic_load_n(&issued, __ATOMIC_ACQUIRE) + 1 + (marker_v ? 1 : 0);
     cur_fence = fence;
     vk_mem_recording(fence);
     CmdSlot *s = take_slot(c, fence);
@@ -640,6 +710,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     if (ss) q1 = kern_now_ns(), ss_ns[SS_RECORD] += q1 - q0, q0 = q1, ss_ns[SS_RECORD_CPU] += thread_cpu_ns() - c0;
     // After the recording: the uploads it asked for (and every earlier one) precede it in queue order, behind the
     // sparse binds it made (the uploads may copy into the levels they bind).
+    before_queue();
     vk_queue_lock();
     vk_sparse_order(fence, 2);
     vk_queue_unlock();
@@ -659,6 +730,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 3,
                         .pSignalSemaphoreInfos = sig};
     wb_wait(fence);
+    before_queue();
     vk_queue_lock();
     VkSparseOrder so = vk_sparse_order(fence, 1);   // sparse binds made for it, behind every earlier submission
     VkSemaphoreSubmitInfo bw = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = so.wsem, .value = so.wait,
@@ -698,6 +770,7 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
         ss_ns[SS_QUEUE] += kern_now_ns() - q0;
         if (++ss_subs >= 1200) ss_log();
     }
+    in_sub = 0;
     plat_mutex_unlock(&sub_lock);
     return fence;
 }

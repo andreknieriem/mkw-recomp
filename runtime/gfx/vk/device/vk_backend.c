@@ -36,7 +36,9 @@
 
 #define WEAK __attribute__((weak))
 
-typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4]; uint64_t frame, at, queued, value, posted; } PresentJob;
+typedef struct { VkImage image; VkFormat format; int w, h, has_crop, crop[4], marker; uint64_t frame, at, queued, value, posted; } PresentJob;   // marker: its value issued by vk_sync_marker_flush (MKW_PRESENT_DRAIN_LATE)
+static int last_job_marker;   // the replay thread: the last present job handed out carries a marker
+static int present_late_on(void);
 // How long the replay's submissions waited in vk_present_drain, for the present thread's periodic line.
 static uint64_t drain_ns, drain_max_ns;
 static uint32_t drain_calls, drain_long;   // drain_long: waits over 0.5 ms
@@ -269,7 +271,9 @@ static void present_main(void *arg) {
         for (int k = 0; k < nf; k++) vk_present_blit_ahead(fo[k], VK_IMAGE_LAYOUT_GENERAL, vk_fg_out_format, fw, fh, NULL);
         vk_present_queue(VK_NULL_HANDLE);
         if (!nf) vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
-        uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
+        // a timeline value after the blit: deferred destruction waits for the blit too. With a marker the replay side
+        // issues it once the blit is queued (vk_present_drain), so this thread never takes sub_lock (MKW_PRESENT_DRAIN_LATE)
+        uint64_t f = j.marker ? j.value : vk_sync_submit(NULL, 0);
         {   // how long each present job held the replay's next submission (vk_present_drain): frame generation, blits
             static double fg_sum, bl_sum, mx, wk_sum, wk_mx;
             static unsigned cnt;
@@ -365,6 +369,7 @@ void vk_present_drain(void) {
     uint64_t t0 = pending || busy ? kern_now_ns() : 0;
     while (pending || busy) plat_cond_wait(&pcv, &pl);
     plat_mutex_unlock(&pl);
+    vk_sync_marker_flush();   // MKW_PRESENT_DRAIN_LATE: the blit is queued, its value goes after it
     if (t0) {
         uint64_t d = kern_now_ns() - t0;
         __atomic_fetch_add(&drain_ns, d, __ATOMIC_RELAXED);
@@ -418,6 +423,13 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
     }
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
+    // MKW_PRESENT_DRAIN_LATE: the job's value becomes a marker the replay side issues after its blit. An earlier job not
+    // done with its value (a marker not issued yet, or a job that runs vk_sync_submit itself) is waited for first, so
+    // values reach the queue in order.
+    int marker = value && present_late_on();
+    if (marker && (vk_sync_marker_pending() || !last_job_marker)) vk_present_drain();
+    if (marker) vk_sync_marker_set(value);
+    j.marker = marker, last_job_marker = marker;
     plat_mutex_lock(&pl);
     if (!present_thread && !(present_thread = plat_thread_new(present_main, NULL, "vk present")))
         rt_fatal("vk: cannot start the present thread");
@@ -494,11 +506,40 @@ uint64_t gfx_replayed_submits(void) {
     return v;
 }
 
+// MKW_PRESENT_DRAIN_LATE (default 0, WORK IN PROGRESS: deadlocks; "ab"): the replayed submission waits for the queued present job (frame generation,
+// blits, their vkQueueSubmit2) only where its first part goes to the queue (vk_sync.c vk_present_drain_due), not
+// before its recording: the blit must precede the submission in queue order, which may write the image it reads, but
+// the recording itself touches no GPU state the blit reads. In a 4-player race the replay thread waited 5.7 ms a
+// present there with nothing recorded meanwhile (s103, 30/11/2026: "the replay waited for it 5.74 ms per present").
+// Not yet sound: vk_sync_submit holds sub_lock over the whole recording and numbers its fence from `issued`, and the
+// present job's own vk_sync_submit(NULL, 0) (its timeline value after the blit) needs both: with the drain at the
+// queue lock the replay waited for the present while holding sub_lock, the present for sub_lock (s104: frozen at the
+// first B block). Needs the blit's vkQueueSubmit2 to signal the present's value itself, issued at the hand-off.
+static _Thread_local int present_due;
+static int present_late_on(void) {
+    static int late = -1;
+    if (late < 0) {
+        late = rt_knob("PRESENT_DRAIN_LATE", "0");
+        rt_log("vk: a replayed submission waits for the queued present where it first goes to the queue%s "
+               "(MKW_PRESENT_DRAIN_LATE)", late == 2 ? " in the B blocks" : late ? "" : ": off, before its recording");
+    }
+    return RT_KNOB_ON(late);
+}
+void vk_present_drain_due(void) {
+    if (!present_due) return;
+    present_due = 0;
+    vk_present_drain();
+}
+
 static uint64_t submit_sync(const uint64_t *handles, int n) {
     vk_sync_start();
-    vk_present_drain();
+    // late only behind a job with a marker: a job without one runs vk_sync_submit itself, which needs sub_lock (s104)
+    if (present_late_on() && last_job_marker) present_due = 1;
+    else vk_present_drain();
     vk_texture_new_submit();
-    return vk_sync_submit(handles, n);
+    uint64_t f = vk_sync_submit(handles, n);
+    vk_present_drain_due();   // a submission that never reached the queue lock below (none should)
+    return f;
 }
 
 // The replay reached a held submission: its handles come when the other queue's submit that its waits need does
@@ -679,7 +720,15 @@ static void replay_main(void *arg) {
     for (;;) {
         int64_t w0 = vk_tl_on() > 0 ? (int64_t)plat_now_ns() : 0;
         uint64_t i0 = cpuctr_on() && !rq_n ? kern_now_ns() : 0;
-        while (!rq_n) plat_cond_wait(&rcv, &rl);
+        while (!rq_n) {   // idle: a present's marker still to issue goes out now (its flip waits for that value)
+            if (vk_sync_marker_pending()) {
+                plat_mutex_unlock(&rl);
+                vk_present_drain();
+                plat_mutex_lock(&rl);
+                continue;
+            }
+            plat_cond_wait(&rcv, &rl);
+        }
         if (i0) cpuctr_add(CPUCTR_REPLAY_OUT, CPUCTR_WAIT, kern_now_ns() - i0);   // MKW_CPU_COUNTERS: no work
         int64_t w1 = w0 ? (int64_t)plat_now_ns() : 0;
         if (w0) vk_tl_replay_time(VK_TL_IDLE, w1 - w0);

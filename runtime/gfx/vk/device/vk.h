@@ -191,6 +191,10 @@ void vk_fg_release(void);   // before the device goes away
 // Every submission to ctx->gfx_queue (and xfer_queue when shared) takes this lock; vk_present_image and the swapchain
 // rebuild do. Recursive.
 void vk_queue_lock(void);
+void vk_present_drain_due(void);
+void vk_sync_marker_set(uint64_t v);   // vk_sync.c MKW_PRESENT_DRAIN_LATE: the present's value, issued after its blit
+void vk_sync_marker_flush(void);       // issues it (sub_lock): after the queued present's blit, by whoever waited for it
+int vk_sync_marker_pending(void);   // vk_backend.c MKW_PRESENT_DRAIN_LATE: the replay thread, before its submission's queue order
 void vk_queue_unlock(void);
 void vk_sync_parts_flush(void);   // queue lock held: the parts waiting for the submit thread to the queue (vk_sync.c)
 struct PlatThread *vk_sync_submit_thread(void);   // the thread "vk submit" once started, else NULL (vk_sync.c)
