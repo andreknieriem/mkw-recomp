@@ -210,7 +210,7 @@ void usnap_collect(RngVec *v, const op_hdr *h, int depth) {
         // MKW_USNAP_SSBO: small storage buffers too (vk_usnap_ssbo), bound from the copy where the shader only reads them
         if (h->op == OP_BIND_UBO || (h->op == OP_BIND_SSBO && usnap_ssbo_wanted((const p_bind_buf *)a))) {
             const p_bind_buf *b = a;
-            collect_add(v, b->addr, b->size);
+            collect_add(v, b->addr, h->op == OP_BIND_UBO && b->size > UBO_RANGE ? UBO_RANGE : b->size);
         }
         if (h->op == OP_BIND_VBUF && vk_usnap_vbuf_max() && ext_on()) {
             const p_bind_vbuf *b = a;
@@ -457,7 +457,7 @@ static void collect_upto(RngVec *v, const op_hdr *h, int depth, int *left) {
             const p_bind_buf *b = a;
             if (b->addr && b->size) {
                 if (v->n == v->cap) v->r = grow(v->r, &v->cap, sizeof *v->r);
-                uint64_t m = b->size < MAX_RANGE ? b->size : MAX_RANGE;
+                uint64_t m = b->size < UBO_RANGE ? b->size : UBO_RANGE;
                 v->r[v->n++] = (Rng){b->addr & ~(uint64_t)(ALIGN - 1), b->addr + m};
             }
         }
