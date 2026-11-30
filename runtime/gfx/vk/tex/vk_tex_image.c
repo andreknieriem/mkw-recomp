@@ -19,6 +19,7 @@
 #include "platform/platform.h"
 
 // ---------------------------------------------------------------- images
+static uint64_t n_recycled;   // creates served by a released entry's image (MKW_TEX_RECYCLE, vk_tex_evict.c)
 // MKW_TEX_MAX=<texels> (default 1024 on Adreno, 0 = off elsewhere): 2D images of 8192 texels or more lose their top
 // levels until they fit. Turnip has no sparseResidencyImage2D, so the game's sparse terrain arrays (8192x8192x68) and
 // their 8192x8192 ASTC sources get all their memory: 5.5 GiB of textures at the first race (Odin 2, 10/11/2026) against
@@ -728,8 +729,9 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
             }
         if (sc_creates >= 64 && !(sc_creates & (sc_creates - 1)))
             rt_log("vk: tex shape census: %llu creates, %llu matched a released entry's shape (%.1f MiB of their "
-                   "memory; %d released now) (MKW_TEX_TIMING)",
-                   (unsigned long long)sc_creates, (unsigned long long)sc_hits, sc_hit_bytes / 1048576.0, nreleased);
+                   "memory; %d released now, %llu recycled) (MKW_TEX_TIMING)",
+                   (unsigned long long)sc_creates, (unsigned long long)sc_hits, sc_hit_bytes / 1048576.0, nreleased,
+                   (unsigned long long)n_recycled);
     }
     Tex *e = calloc(1, sizeof *e);
     if (!e) rt_fatal("vk: out of memory for a texture");
@@ -760,6 +762,9 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
         free(e);
         return NULL;
     }
+    // A released entry of the same shape instead of a new image (MKW_TEX_RECYCLE, vk_tex_evict.c): no vkCreateImage,
+    // no allocation; the common tail below fills pub from the new descriptor and views are made fresh per entry.
+    if (!img && rel_recycle_take((const uint64_t[2]){s0, s1}, &img, &e->alloc)) n_recycled++;
     if (!img) {
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         tl_rt = nvn_gpu_only(k->addr) &&

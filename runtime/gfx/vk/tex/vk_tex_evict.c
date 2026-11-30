@@ -142,8 +142,8 @@ void rel_unlink(Tex *e) {
     e->rel_prev = e->rel_next = NULL;
 }
 
-void destroy_tex(Tex *e) {
-    ewb_drop_locked(e);
+static void unlink_tex(Tex *e) {   // out of every table and list; the image and entry live until the caller says
+    ewb_drop_locked(e);   // perf fork: its early write-back entry goes with it (recycled or destroyed)
     own_remove(e);
     tex_gen_bump(e->key.addr);
     nvn_hm_del(&by_key, &e->key);
@@ -156,6 +156,40 @@ void destroy_tex(Tex *e) {
             if (p->next_at == e) { p->next_at = e->next_at; break; }
     }
     if (e->released) nreleased--, rel_unlink(e);
+}
+
+// MKW_TEX_RECYCLE=1 (off unless set): a create whose shape matches a released entry's takes that entry's VkImage and
+// memory instead of creating its own (vkCreateImage and the allocation cost ~2 ms each on NVIDIA; a storm track
+// streams waves of new textures while old ones release, and 59 % of a race's creates matched a released entry's
+// shape: the census of 01/12/2026, w4p-5800x, RTX 3060). Only entries idle EVICT_IDLE submissions, as evict_idle:
+// every part that named them is sent and done, so writes to the recycled image are queue-ordered after the old
+// reads. The caches that name the image or its views are purged as a destroy's purge (vk_exec_image_gone), and the
+// image's content is as undefined as a fresh allocation's: the first upload fills it the same way.
+int rel_recycle_take(const uint64_t shape[2], VkImage *img, VmaAllocation *alloc) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = cfg_get("MKW_TEX_RECYCLE");
+        on = v && atoi(v) ? 1 : 0;
+        if (on) rt_log("vk: released textures recycled by shape (MKW_TEX_RECYCLE)");
+    }
+    if (!on) return 0;
+    for (Tex *r = rel_head; r; r = r->rel_next) {
+        if (!r->alloc || r->sparse || r->pub.gpu_owned || r->gpu_dirty) continue;
+        if (r->shape[0] != shape[0] || r->shape[1] != shape[1]) continue;
+        if ((uint32_t)(submit_epoch - r->seen) <= EVICT_IDLE) continue;
+        unlink_tex(r);
+        vk_exec_image_gone(r->pub.image);
+        tex_twin_destroy(r);
+        *img = r->pub.image, *alloc = r->alloc;
+        free(r->gpu_base);
+        free(r);
+        return 1;
+    }
+    return 0;
+}
+
+void destroy_tex(Tex *e) {
+    unlink_tex(e);
     vk_mem_defer_use(e->use);   // MKW_GPU_GUARD: the image and its views
     vk_exec_image_gone(e->pub.image);
     tex_twin_destroy(e);

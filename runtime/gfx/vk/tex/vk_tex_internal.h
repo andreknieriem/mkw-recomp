@@ -156,6 +156,7 @@ VkResult vma_image(VkCtx *c, const VkImageCreateInfo *ci, const VmaAllocationCre
 // vk_tex_evict.c: released entries, eviction and the owned list
 void destroy_tex(Tex *e);
 void destroy_idle(Tex *e);   // one the submission being recorded does not use (released or idle): freed sooner
+int rel_recycle_take(const uint64_t shape[2], VkImage *img, VmaAllocation *alloc);   // MKW_TEX_RECYCLE (vk_tex_evict.c)
 VkResult evict_idle(VkCtx *c, const VkImageCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkImage *img,
                     VmaAllocation *alloc);
 void own_add(Tex *e);
