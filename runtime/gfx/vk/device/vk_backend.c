@@ -556,7 +556,7 @@ static void held_wait(Held *h) {
     plat_mutex_lock(&rl);
     uint64_t t0 = kern_now_ns(), d = 0;
     hd_items++;
-    if (!h->ready) hd_waited++;
+    if (!h->ready) hd_waited++, simtrace("hwb", 0, 0, 0);   // MKW_SIMTRACE (perf fork): the replay waits for a held one
     while (!h->ready) {
         d = kern_now_ns() - t0;
         uint64_t limit = (uint64_t)hold_ms * 1000000u;
@@ -570,6 +570,7 @@ static void held_wait(Held *h) {
         plat_mutex_lock(&rl);
     }
     d = kern_now_ns() - t0;
+    if (d > 50000) simtrace("hwe", (uint64_t)h->n, d, 0);   // MKW_SIMTRACE (perf fork): filled with n handles after d ns
     hd_ns += d;
     if (d > hd_max_ns) hd_max_ns = d;
     plat_mutex_unlock(&rl);
@@ -1077,7 +1078,9 @@ static void vk_be_held_fill(void *slot, const uint64_t *handles, int n) {
     uint64_t *c = n > 0 ? malloc(sizeof *c * (size_t)n) : NULL;
     if (n > 0 && !c) rt_fatal("vk: out of memory (replay queue)");
     if (n > 0) memcpy(c, handles, sizeof *c * (size_t)n);
+    simtrace("hf0", (uint64_t)n, 0, 0);   // MKW_SIMTRACE (perf fork): the queue order fills a held submission
     void *take = vk_usnap_take(handles, n);   // its ops are final now (the queue order filled them in)
+    simtrace("hf1", (uint64_t)n, 0, 0);
     plat_mutex_lock(&rl);
     h->h = c, h->n = n, h->submit_no = nvn_submit_count(), h->take = take, h->ready = 1;
     plat_cond_broadcast(&rcv);
@@ -1210,6 +1213,7 @@ const GfxBackend gfx_vulkan_backend = {
     .submit = vk_be_submit,
     .submit_held = vk_be_submit_held,
     .held_fill = vk_be_held_fill,
+    .take_note = vk_usnap_take_note,
     .fence_wait = vk_sync_fence_wait,
     .fence_done = vk_sync_fence_done,
     .fence_queued = vk_sync_fence_queued,

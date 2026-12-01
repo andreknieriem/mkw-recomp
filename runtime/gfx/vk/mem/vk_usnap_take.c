@@ -120,9 +120,7 @@ static void copy_part(void *ctx, uint32_t k) {
         mem_copy_out(t->bytes + t->off[i], t->rng[i].lo, t->rng[i].hi - t->rng[i].lo);
 }
 
-void *vk_usnap_take(const uint64_t *handles, int n) {
-    int m = mode();
-    if (!m || !RT_KNOB_ON(m) || n <= 0) return NULL;
+static UsnapTake *take_now(const uint64_t *handles, int n) {
     int f = fast();
     uint64_t t0 = plat_now_ns();
     static _Thread_local RngVec v;
@@ -178,6 +176,103 @@ void *vk_usnap_take(const uint64_t *handles, int n) {
     if (xon < 0) xon = cfg_get("MKW_USNAP_CMP_X") ? atoi(cfg_get("MKW_USNAP_CMP_X")) > 0 : 0, x_vbuf = xon && atoi(cfg_get("MKW_USNAP_CMP_X")) > 1;
     if (xon) take_extra(t, handles, n);
     return t;
+}
+
+// MKW_USNAP_TAKE_EARLY (perf fork; default 1, 0 as before): each submit's own take starts when the submit comes in
+// (vk_usnap_take_note, before the queue order decides), on a worker thread, and the take of what the replay records -
+// a submission as it came, or a queue order episode's stream - is the chain of those (newest first). The stream holds
+// only the episode's submissions' ops, so their takes cover it. Before, the stream's take ran after the episode closed,
+// on the closing game thread while the replay waited: 4 players, Steam Machine, 1.9 ms of the 4.4 between the frame's
+// big submit and its replay (s159, simtrace qc/hf0/hf1, 01/12/2026). The bytes are also nearer to each submit's own.
+typedef struct { uint64_t *h; int n; volatile int done; UsnapTake *t; } TakeJob;
+#define JOBS_MAX 64
+static PlatMutex job_lock = PLAT_MUTEX_INIT;
+static PlatCond job_cv = PLAT_COND_INIT, job_done_cv = PLAT_COND_INIT;
+static TakeJob *jq[JOBS_MAX];   // the worker's queue
+static int jq_n, jq_head;
+static TakeJob *ep[JOBS_MAX];   // submitted since the last take that used them (the episode so far)
+static int ep_n;
+static PlatOnce job_once = PLAT_ONCE_INIT;
+
+static int early(void) {
+    static int m = -1;
+    if (m < 0) {
+        m = rt_knob("USNAP_TAKE_EARLY", "1");
+        if (m == 1) rt_log("vk_usnap: each submit's take starts at its submit, on a worker (MKW_USNAP_TAKE_EARLY)");
+    }
+    return m == 1;   // not "ab": a switch between a submit and its episode's fill would lose takes
+}
+
+static void job_worker(void *arg) {
+    (void)arg;
+    plat_mutex_lock(&job_lock);
+    for (;;) {
+        while (!jq_n) plat_cond_wait(&job_cv, &job_lock);
+        TakeJob *j = jq[jq_head];
+        jq_head = (jq_head + 1) % JOBS_MAX, jq_n--;
+        plat_mutex_unlock(&job_lock);
+        UsnapTake *t = take_now(j->h, j->n);
+        plat_mutex_lock(&job_lock);
+        j->t = t, j->done = 1;
+        plat_cond_broadcast(&job_done_cv);
+    }
+}
+
+static void job_start(void *arg) {
+    (void)arg;
+    if (!plat_thread_spawn(job_worker, NULL, "vk take", 0)) rt_fatal("vk_usnap: cannot start the take worker");
+}
+
+static UsnapTake *job_join_locked(TakeJob *j) {   // job_lock held
+    while (!j->done) plat_cond_wait(&job_done_cv, &job_lock);
+    UsnapTake *t = j->t;
+    free(j->h), free(j);
+    return t;
+}
+
+// The submit (game thread, under the front end's submit lock): its take starts now.
+void vk_usnap_take_note(const uint64_t *handles, int n) {
+    int m = mode();
+    if (!m || !RT_KNOB_ON(m) || n <= 0 || !early()) return;
+    plat_once(&job_once, job_start, NULL);
+    TakeJob *j = calloc(1, sizeof *j);
+    if (!j || !(j->h = malloc(sizeof *j->h * (size_t)n))) rt_fatal("vk_usnap: out of memory (take job)");
+    memcpy(j->h, handles, sizeof *j->h * (size_t)n), j->n = n;
+    plat_mutex_lock(&job_lock);
+    UsnapTake *old = NULL;
+    if (ep_n == JOBS_MAX) {   // never filled (an episode left empty): the oldest goes
+        old = job_join_locked(ep[0]);
+        for (int i = 1; i < ep_n; i++) ep[i - 1] = ep[i];
+        ep_n--;
+    }
+    while (jq_n == JOBS_MAX) plat_cond_wait(&job_done_cv, &job_lock);
+    ep[ep_n++] = j;
+    jq[(jq_head + jq_n++) % JOBS_MAX] = j;
+    plat_cond_signal(&job_cv);
+    plat_mutex_unlock(&job_lock);
+    usnap_take_free(old);
+}
+
+void *vk_usnap_take(const uint64_t *handles, int n) {
+    int m = mode();
+    if (!m || !RT_KNOB_ON(m) || n <= 0) return NULL;
+    if (!early()) return take_now(handles, n);
+    plat_mutex_lock(&job_lock);
+    if (!ep_n) {   // (a submit not noted: as before)
+        plat_mutex_unlock(&job_lock);
+        return take_now(handles, n);
+    }
+    UsnapTake *head = calloc(1, sizeof *head);
+    if (!head) rt_fatal("vk_usnap: out of memory (take)");
+    head->h0 = handles[0], head->n = n;
+    for (int i = ep_n - 1; i >= 0; i--) {   // newest first
+        UsnapTake *t = job_join_locked(ep[i]), *tail = head;
+        while (tail->next) tail = tail->next;
+        tail->next = t;
+    }
+    ep_n = 0;
+    plat_mutex_unlock(&job_lock);
+    return head;
 }
 
 static void xr_add(XRng **v, int *n, int *cap, uint64_t a, uint64_t size, int kind) {
@@ -281,7 +376,7 @@ UsnapTake *usnap_take_pop(const uint64_t *handles, int n) {
     return t;
 }
 
-const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi) {
+static const uint8_t *take_bytes_one(const UsnapTake *t, uint64_t lo, uint64_t hi) {
     int a = 0, b = t->nrng;   // the last range starting at or before lo
     while (b - a > 1) {
         int m = (a + b) / 2;
@@ -292,9 +387,20 @@ const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi) {
     return t->bytes + t->off[a] + (lo - t->rng[a].lo);
 }
 
+const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi) {   // a chain (MKW_USNAP_TAKE_EARLY): the first that has it
+    for (; t; t = t->next) {
+        const uint8_t *b = take_bytes_one(t, lo, hi);
+        if (b) return b;
+    }
+    return NULL;
+}
+
 void usnap_take_free(UsnapTake *t) {
-    if (!t) return;
-    if (t->cap) buf_put(t->bytes, t->cap);
-    else free(t->bytes);
-    free(t->rng), free(t->off), free(t->xr), free(t->xbytes), free(t);
+    while (t) {
+        UsnapTake *next = t->next;
+        if (t->cap) buf_put(t->bytes, t->cap);
+        else free(t->bytes);
+        free(t->rng), free(t->off), free(t->xr), free(t->xbytes), free(t);
+        t = next;
+    }
 }

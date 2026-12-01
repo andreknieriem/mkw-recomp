@@ -156,6 +156,7 @@ typedef struct {
     // queue's): its fence value, and *slot for held_fill. NULL: the back end replays at once (nothing can be held).
     uint64_t (*submit_held)(void **slot);
     void (*held_fill)(void *slot, const uint64_t *handles, int n);   // copies the handles; slot is the back end's again
+    void (*take_note)(const uint64_t *handles, int n);   // perf fork: a submit's uniform snapshot may start now (NULL: none)
     int  (*fence_wait)(uint64_t value, uint64_t timeout_ns);   // 1 reached; caller has given its core up
     uint64_t (*fence_done)(void);                          // highest value whose side effects are written
     uint64_t (*fence_queued)(void);                        // newest value the GPU may be running (a part queued)

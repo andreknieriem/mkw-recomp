@@ -883,6 +883,7 @@ NVN_API(nvnQueueSubmitCommands) {
         if (!hs) rt_fatal("nvn: out of memory (submit of %d handles)", n);
         plat_mutex_lock(&submit_lock);
         nvn_submit_prepare_async(h, hs, n);
+        if (gfx_backend()->take_note) gfx_backend()->take_note(hs, n);   // MKW_USNAP_TAKE_EARLY
         void *fe;
         held = gfx_backend()->submit_held && nvn_qorder_submit(q, hs, n, &fe);
         if (held) {   // (work that waits for another queue's: nvn_qorder.c fills it in)

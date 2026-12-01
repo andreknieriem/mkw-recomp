@@ -28,6 +28,7 @@
 #include "gfx.h"
 #include "host.h"
 #include "nvn_api.h"
+#include "prof.h"
 #include "platform/platform.h"
 
 #define EV_MAX 512
@@ -285,6 +286,7 @@ static void fill(FeSlot *s) {   // its content decided and its back-end slot kno
 // No queue waits: the first held submission gets the stream, the others nothing.
 static void close_episode(void) {
     uint64_t t0 = kern_now_ns();
+    simtrace("qc", (uint64_t)nslots, out.n, 0);   // MKW_SIMTRACE (perf fork): the episode closes (its slots, stream bytes)
     uint64_t h = out.n ? out_handle() : 0;
     for (int i = 0; i < nslots; i++) {
         FeSlot *s = slots[i];
@@ -387,6 +389,7 @@ void nvn_qorder_attach(void *fe, void *slot) {
     FeSlot *s = fe;
     plat_mutex_lock(&qo);
     s->slot = slot, s->attached = 1;
+    simtrace("qa", s->decided, 0, 0);   // MKW_SIMTRACE (perf fork): a held submission's slot attached (decided already?)
     if (s->decided) fill(s);
     plat_mutex_unlock(&qo);
 }
