@@ -73,6 +73,7 @@ extern "C" {
 #include "linux_power.h"
 #endif
 #include "platform/platform.h"
+#include "wheel.h"
 #include "sysinfo.h"
 #include "ui_text.h"
 #include "vk_gpu_check.h"
@@ -2418,6 +2419,10 @@ extern "C" int launcher_run(void) {
     SDL_DestroyRenderer(L.ren);
     settings_hdr_window(nullptr);
     SDL_DestroyWindow(L.win);
+    // The Controls tab starts input.c, and with it the wheel's force feedback thread: SDL_Quit closes the wheel's
+    // haptic device here while that thread could close it too, and SDL frees the same effect twice (#1004, a Moza R5
+    // at Play: SDL_DINPUT_HapticDestroyEffect reading 0x30)
+    wheel_ffb_shutdown();
     SDL_Quit();
     if (L.directory_restart) plat_reexec();
     rt_log("launcher: %s", L.result == LAUNCHER_PLAY ? "play" : L.relaunch ? "the update starts" : "quit");

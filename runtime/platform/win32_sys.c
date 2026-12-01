@@ -24,9 +24,19 @@
 
 // ---- process
 
+// A game code build with --pgo gen (tools/build/build.py) carries clang's profile runtime, whose counts are written
+// here: ExitProcess runs no atexit handler that would. COFF has no weak undefined symbol to test for, as linux_sys.c
+// does, so build.py defines MKW_PGO_GEN for that build alone.
+#ifdef MKW_PGO_GEN
+extern int __llvm_profile_write_file(void);
+#endif
+
 void plat_exit(int code) {
     renhdrum_shutdown();   // RenHDrum's worker and the DualSense's haptics stream must stop before ExitProcess (no atexit runs)
     wheel_ffb_shutdown();  // and a racing wheel's forces: a wheel left under force pulls on after the game (wheel_ffb.c)
+#ifdef MKW_PGO_GEN
+    __llvm_profile_write_file();
+#endif
     fflush(stdout);
     fflush(stderr);
     ExitProcess((UINT)code);

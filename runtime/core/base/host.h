@@ -17,7 +17,8 @@
 
 // ---- logging and results
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // "[host] <msg>\n" to the log, one write
-// The log is stderr plus, in a game run whose stderr is not a file, logs\mkw.log in the game folder (main.c log_open);
+// The log is stderr plus, in a game run whose stderr is not a file or started by RecompLauncher, logs\mkw.log in the
+// game folder (main.c log_open);
 // the start screen writes logs\launcher.log there.
 // rt_logf and rt_log_raw write to both without the prefix and the newline: crash reports, fatal errors, guest output.
 void rt_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -140,6 +141,7 @@ typedef struct { uint64_t base, size; uint32_t state, attr, perm, ipc, device, p
 void mem_init(void);                                       // reserve every region; on a collision re-run the process
                                                            // (up to 20 times, MKW_REEXEC), then fatal
 const RtGuestLayout *mem_layout(void);
+int mem_relayout_reexec(uint64_t heap_base, uint64_t alias_base);   // memory.c: re-exec asking for a capture's bases
 uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr);                      // 0x01
 uint32_t mem_set_permission(uint64_t a, uint64_t n, uint32_t perm);             // 0x02
 uint32_t mem_set_attribute(uint64_t a, uint64_t n, uint32_t mask, uint32_t at); // 0x03
@@ -182,6 +184,9 @@ void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen r
                                                            // commits the range first (mem_commit_range)
 void mem_io_begin(uint64_t a, uint64_t n);                 // mem_thaw, and until mem_io_end no page of the range is swapped
 void mem_io_end(uint64_t a, uint64_t n);                   // for the GPU's (mem_share): around a kernel write into it
+void mem_io_read(uint64_t a, uint64_t n);                  // before a kernel read of guest memory (file write, socket
+                                                           // send): commits [a, a+n) and touches its trapped pages, so
+                                                           // a watch or trap is resolved as by a read of the game's
 struct PlatShared;
 int mem_share(uint64_t lo, uint64_t hi, const struct PlatShared *s, uint64_t off);
                                                            // the pages [lo, hi) (watched, all read-write) become s's at
