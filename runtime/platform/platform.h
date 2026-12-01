@@ -237,6 +237,8 @@ void *plat_mem_alloc(size_t n);
 void *plat_mem_alloc_lazy(size_t n);
 int plat_mem_commit(uint64_t addr, size_t n);             // read-write pages inside a reserved range; 1 on success
 int plat_mem_decommit(uint64_t addr, uint64_t n);          // contents dropped: committed again, the pages read zero
+typedef struct { uint64_t addr, n, ns, caller; int32_t prot, tid; } PlatProtNote;
+int plat_mem_protect_history(uint64_t page, PlatProtNote *out, int max);   // Linux: the last protections over page, newest first
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot); // committed pages only; 1 on success
 // Committed pages' contents dropped from RAM, their state and protection kept: they read zero when made accessible
 // again (Linux, MADV_DONTNEED). 1 on success; 0 where the platform cannot (Windows, for now).

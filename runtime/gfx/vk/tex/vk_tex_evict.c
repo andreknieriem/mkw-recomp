@@ -239,7 +239,38 @@ void destroy_idle(Tex *e) {
 // device-local budget at start, 256 MiB to 2 GiB: ~600 MiB on 8 GB, 2 GiB from 24 GB), the oldest recreatable ones
 // going first.
 #define RELEASED_MAX 2048
+static uint64_t released_cap_base(void);
+// MKW_TEX_RELEASED_PRESSURE (perf fork; default 0 as before, 1 on): while device-local memory is within the VRAM
+// mirror's reserve (vk_mem_mirror.c refuses a mirror when used + size + budget / 8 passes the budget), the released
+// textures keep at most 64 MiB. A pool refused there stays imported for the whole run, the GPU reading it over PCIe:
+// 4 players, 1440 lines, Steam Machine (8 GB), 2 of 5 races ran with 130-210 MiB of pools imported and 17.6 -> 25.5
+// ms of GPU a frame (s173, 01/12/2026), while 536 MiB of released textures were kept. Checked at most every 20 ms.
 static uint64_t released_cap(void) {
+    uint64_t base = released_cap_base();
+    static int on = -1;
+    static uint64_t at, tight;
+    // Off by default: at 1440 lines one of four races still had 158 MiB of pools imported with it (s176, 01/12/2026);
+    // the released textures were already small when the race's pools came.
+    if (on < 0) on = rt_knob("TEX_RELEASED_PRESSURE", "0") != 0;
+    if (!on) return base;
+    uint64_t now = kern_now_ns();
+    if (now - at > 20000000ull) {
+        uint64_t used, budget;
+        int exact;
+        at = now;
+        int was = tight != 0;
+        tight = vk_mem_vram(&used, &budget, &exact) && budget && used + budget / 8 + (128ull << 20) > budget;
+        if (tight && !was) {
+            static int logs;
+            if (logs++ < 8)
+                rt_log("vk: VRAM %llu of %llu MiB, within the mirrors' reserve: released textures kept down to 64 MiB "
+                       "(MKW_TEX_RELEASED_PRESSURE)", (unsigned long long)(used >> 20), (unsigned long long)(budget >> 20));
+        }
+    }
+    return tight && base > (64ull << 20) ? 64ull << 20 : base;
+}
+
+static uint64_t released_cap_base(void) {
     static uint64_t cap;
     if (cap) return cap;
     const char *e = cfg_get("MKW_TEX_RELEASED_MIB");

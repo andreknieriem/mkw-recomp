@@ -316,7 +316,34 @@ int plat_mem_drop(uint64_t addr, uint64_t n) {
     return lo >= hi || madvise((void *)(uintptr_t)lo, hi - lo, MADV_DONTNEED) == 0;
 }
 
+// Protection history (perf fork, diagnosis): every plat_mem_protect with its caller, in a ring, for the fault report of
+// a page left inaccessible with no trap ("page state 0, not trapped": 2 of ~9 four-player races at 1440 lines on the
+// Steam Machine, 01/12/2026). ~40 bytes and one atomic add a call.
+#define PH_N 65536
+typedef struct { uint64_t addr, n, ns; uintptr_t caller; int32_t prot, tid; } PhEnt;
+static PhEnt ph[PH_N];
+static volatile uint64_t ph_next;
+
+static void ph_note(uint64_t addr, uint64_t n, int prot, uintptr_t caller) {
+    uint64_t i = __atomic_fetch_add(&ph_next, 1, __ATOMIC_RELAXED) % PH_N;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ph[i] = (PhEnt){addr, n, (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, caller, prot, (int32_t)gettid()};
+}
+
+int plat_mem_protect_history(uint64_t page, PlatProtNote *out, int max) {   // newest first
+    int k = 0;
+    uint64_t end = __atomic_load_n(&ph_next, __ATOMIC_RELAXED);
+    for (uint64_t j = 0; j < PH_N && j < end && k < max; j++) {
+        const PhEnt *e = &ph[(end - 1 - j) % PH_N];
+        if (page >= e->addr && page < e->addr + e->n)
+            out[k++] = (PlatProtNote){e->addr, e->n, e->ns, (uint64_t)e->caller, e->prot, e->tid};
+    }
+    return k;
+}
+
 int plat_mem_protect(uint64_t addr, uint64_t n, int prot) {
+    ph_note(addr, n, prot, (uintptr_t)__builtin_return_address(0));
     if (guest_large(addr, n)) {
         plat_mutex_lock(&vm_lock);
         ps_set(addr, n, (uint8_t)(PS_NONE + prot));

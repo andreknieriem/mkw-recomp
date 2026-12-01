@@ -448,6 +448,15 @@ static int thaw_fault(uint64_t a) {
     if (st != PLAT_PROT_RW && trap_ok > 0)   // the crash report follows: say whether a trap was involved
         rt_log("memory: fault at %#llx: page state %d, not trapped (%lld trapped now)", (unsigned long long)a, st,
                (long long)ntrapped);
+    if (st != PLAT_PROT_RW && trap_ok > 0) {   // perf fork: who protected the page last (plat_mem_protect_history)
+        PlatProtNote h[8];
+        int k = plat_mem_protect_history(a & ~(PAGE - 1), h, 8);
+        uint64_t now = kern_now_ns();
+        for (int i = 0; i < k; i++)
+            rt_log("memory:   protect %#llx+%#llx to %d by exe+%#llx, thread %d, %.1f ms ago; trapped now %d", (unsigned long long)h[i].addr,
+                   (unsigned long long)h[i].n, h[i].prot, (unsigned long long)(h[i].caller - plat_exe_base()), h[i].tid,
+                   (double)(now - h[i].ns) / 1e6, trapped ? trapped[(a & ~(PAGE - 1)) / PAGE] : -1);
+    }
     return st == PLAT_PROT_RW;
 }
 

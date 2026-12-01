@@ -381,3 +381,5 @@ int plat_mem_readable(uint64_t addr, uint64_t n) {
 void *plat_aligned_alloc(size_t size, size_t align) { return _aligned_malloc(size, align); }
 void plat_aligned_free(void *p) { _aligned_free(p); }
 
+
+int plat_mem_protect_history(uint64_t page, PlatProtNote *out, int max) { (void)page, (void)out, (void)max; return 0; }
