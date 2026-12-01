@@ -376,6 +376,23 @@ UsnapTake *usnap_take_pop(const uint64_t *handles, int n) {
     return t;
 }
 
+int usnap_take_ranges(const UsnapTake *t, RngVec *v) {
+    int any = 0;
+    for (; t; t = t->next) {
+        if (!t->nrng) continue;
+        if (v->n + t->nrng > v->cap) {
+            int cap = v->cap ? v->cap : 1024;
+            while (cap < v->n + t->nrng) cap *= 2;
+            Rng *r = realloc(v->r, sizeof *r * (size_t)cap);
+            if (!r) rt_fatal("vk_usnap: out of memory (ranges from the take)");
+            v->r = r, v->cap = cap;
+        }
+        memcpy(v->r + v->n, t->rng, sizeof *t->rng * (size_t)t->nrng);
+        v->n += t->nrng, any = 1;
+    }
+    return any;
+}
+
 static const uint8_t *take_bytes_one(const UsnapTake *t, uint64_t lo, uint64_t hi) {
     int a = 0, b = t->nrng;   // the last range starting at or before lo
     while (b - a > 1) {

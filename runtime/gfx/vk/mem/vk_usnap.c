@@ -596,8 +596,14 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
 static int snap_full(const uint64_t *handles, int n, uint64_t fence, UsnapTake *take) {
     uint64_t t0 = kern_now_ns();
     U.col.n = 0;
-    for (int i = 0; i < n; i++)
-        if (handles[i]) usnap_collect(&U.col, nvn_op_first(handles[i]), 0);
+    // MKW_USNAP_COL_FROM_TAKE (perf fork; default 1, 0 as before): with the submit's take, its ranges, which it collected
+    // from the same ops with usnap_collect and merged, instead of a second walk of every op on the replay thread before
+    // anything is recorded (1.0 ms of a 4-player race frame's big submission, s160, 01/12/2026).
+    static int from_take = -1;
+    if (from_take < 0) from_take = rt_knob("USNAP_COL_FROM_TAKE", "1");
+    if (!(take && RT_KNOB_ON(from_take) && usnap_take_ranges(take, &U.col)))
+        for (int i = 0; i < n; i++)
+            if (handles[i]) usnap_collect(&U.col, nvn_op_first(handles[i]), 0);
     simtrace("u1", fence, (uint64_t)U.col.n, 0);   // MKW_SIMTRACE: the submission's uniform ranges collected
     usnap_sort(&U.col);
     wr_prune();
