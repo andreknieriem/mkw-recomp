@@ -178,7 +178,7 @@ static UsnapTake *take_now(const uint64_t *handles, int n) {
     return t;
 }
 
-// MKW_USNAP_TAKE_EARLY (perf fork; default 1, 0 as before): each submit's own take starts when the submit comes in
+// MKW_USNAP_TAKE_EARLY (perf fork; default 0 since s166, 1 on): each submit's own take starts when the submit comes in
 // (vk_usnap_take_note, before the queue order decides), on a worker thread, and the take of what the replay records -
 // a submission as it came, or a queue order episode's stream - is the chain of those (newest first). The stream holds
 // only the episode's submissions' ops, so their takes cover it. Before, the stream's take ran after the episode closed,
@@ -197,7 +197,9 @@ static PlatOnce job_once = PLAT_ONCE_INIT;
 static int early(void) {
     static int m = -1;
     if (m < 0) {
-        m = rt_knob("USNAP_TAKE_EARLY", "1");
+        // Off by default: in the frame trace it shortened the wait for the replay (s160), but without the trace 4 players
+        // ran 24.6 fps with it against 28.4-29.0 without (s166, 01/12/2026): the worker took the game threads' CPU.
+        m = rt_knob("USNAP_TAKE_EARLY", "0");
         if (m == 1) rt_log("vk_usnap: each submit's take starts at its submit, on a worker (MKW_USNAP_TAKE_EARLY)");
     }
     return m == 1;   // not "ab": a switch between a submit and its episode's fill would lose takes
