@@ -214,6 +214,7 @@ int64_t mem_base_pages(void);                              // pages base-trapped
 // leave RAM until something touches them. Bytes spilled; 0 when off or unavailable (Windows).
 int mem_spill_on(void);
 uint64_t mem_spill(uint64_t lo, uint64_t hi);
+void mem_spill_reserve(uint64_t bytes);                    // free bytes the spill file leaves on its volume (2 GiB)
 int64_t mem_spill_pages(void);                             // pages spilled now
 void mem_spill_stats(int64_t out[5]);                      // spilled now; totals: spilled, of them zero, filled by an
                                                            // access, filled by a thaw

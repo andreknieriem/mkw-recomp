@@ -409,6 +409,7 @@ int64_t plat_file_pread(PlatFile *f, void *buf, uint32_t n, uint64_t off);
 // A read-write file of the runtime's own in dir, gone when the process ends however it ends (Linux: never linked);
 // NULL where the platform cannot (Windows, for now). For pages taken out of RAM (core/memory/memory_spill.c).
 PlatFile *plat_file_scratch(const char *dir);
+int64_t plat_file_fs_free(PlatFile *f);   // bytes free to an unprivileged writer on f's volume, -1 unknown
 // What changes when the file is replaced or written: its volume, file id, size, last write and creation (on Linux,
 // status change) times in the OS's units. 0 on failure.
 typedef struct { uint64_t volume, file_id, size, write_time, create_time; } PlatFileId;
