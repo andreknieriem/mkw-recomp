@@ -856,6 +856,137 @@ void vk_present_screen_shot(const char *path) {
     __atomic_store_n(&g_screen_on, 1, __ATOMIC_RELEASE);
 }
 
+// ctl "screens DIR N": the next N presents (the game's and frame generation's alike), each blitted on the GPU down to
+// BU_W x BU_H into a ring buffer, nothing waited for on the way (a wait per frame held the game back from running ahead,
+// and what flickers then did not: s125); once the N-th is queued its fence is waited for and all go to DIR/fNNN.ppm
+#define BU_W 640
+#define BU_H 360
+#define BU_BYTES ((VkDeviceSize)BU_W * BU_H * 4)
+static char g_burst_dir[400];
+static int g_burst_n, g_burst_at;
+static volatile int32_t g_burst_on;
+static VkImage *g_bu_img;            // one per slot: frame generation's pictures go on another queue
+static VmaAllocation *g_bu_img_alloc;
+static VkFormat g_bu_fmt;
+static VkBuffer g_bu_buf;
+static VmaAllocation g_bu_alloc;
+static uint8_t *g_bu_ptr;
+static uint64_t g_bu_t[600];   // per slot: when recorded (ns) and the present kind (0 image, 1 blit, 2 ahead: made frames)
+static int g_bu_kind[600];
+void vk_present_screen_burst(const char *dir, int n) {
+    if (n < 1 || n > 600 || __atomic_load_n(&g_burst_on, __ATOMIC_ACQUIRE)) return;
+    plat_rmutex_lock(&g_pl);
+    snprintf(g_burst_dir, sizeof g_burst_dir, "%s", dir);
+    g_burst_n = n, g_burst_at = 0;
+    plat_rmutex_unlock(&g_pl);
+    __atomic_store_n(&g_burst_on, 1, __ATOMIC_RELEASE);
+}
+
+static void burst_free(void) {
+    VkCtx *c = vk_ctx();
+    for (int i = 0; g_bu_img && c && i < g_burst_n; i++)
+        if (g_bu_img[i]) vmaDestroyImage(c->vma, g_bu_img[i], g_bu_img_alloc[i]);
+    if (g_bu_buf && c) vmaDestroyBuffer(c->vma, g_bu_buf, g_bu_alloc);
+    free(g_bu_img), free(g_bu_img_alloc);
+    g_bu_img = NULL, g_bu_img_alloc = NULL, g_bu_buf = VK_NULL_HANDLE, g_bu_ptr = NULL;
+}
+
+static int burst_ensure(void) {   // g_pl held, at the burst's first frame
+    if (g_burst_at) return g_bu_buf != VK_NULL_HANDLE;
+    burst_free();
+    VkCtx *c = vk_ctx();
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = BU_BYTES * (VkDeviceSize)g_burst_n,
+                             .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+    VmaAllocationInfo info;
+    g_bu_fmt = g_sc_hdr ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt;
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = g_bu_fmt,
+                            .extent = {BU_W, BU_H, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    VmaAllocationCreateInfo ii = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    int ok = vmaCreateBuffer(c->vma, &bi, &ai, &g_bu_buf, &g_bu_alloc, &info) == VK_SUCCESS && info.pMappedData;
+    if (!ok) g_bu_buf = VK_NULL_HANDLE;
+    g_bu_img = calloc((size_t)g_burst_n, sizeof *g_bu_img);
+    g_bu_img_alloc = calloc((size_t)g_burst_n, sizeof *g_bu_img_alloc);
+    ok = ok && g_bu_img && g_bu_img_alloc;
+    for (int i = 0; ok && i < g_burst_n; i++)
+        if (vmaCreateImage(c->vma, &ci, &ii, &g_bu_img[i], &g_bu_img_alloc[i], NULL) != VK_SUCCESS) g_bu_img[i] = VK_NULL_HANDLE, ok = 0;
+    if (!ok) {
+        burst_free();
+        rt_log("gfx: screen burst refused: no ring of %d pictures", g_burst_n);
+        __atomic_store_n(&g_burst_on, 0, __ATOMIC_RELEASE);
+        return 0;
+    }
+    g_bu_ptr = info.pMappedData;
+    return 1;
+}
+
+// The swapchain image (TRANSFER_SRC now) into ring slot g_burst_at; the image is the blit's alone (one queue, in order)
+static void burst_record(VkCommandBuffer cb, VkImage dst, int kind) {
+    g_bu_t[g_burst_at] = kern_now_ns(), g_bu_kind[g_burst_at] = kind;
+    VkImage im = g_bu_img[g_burst_at];
+    sync_barrier(cb, im, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageBlit region = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {(int)g_sc_ext.width, (int)g_sc_ext.height, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{0, 0, 0}, {BU_W, BU_H, 1}}};
+    vkCmdBlitImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                   VK_FILTER_LINEAR);
+    sync_barrier(cb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                 VK_ACCESS_2_TRANSFER_READ_BIT);
+    VkBufferImageCopy bc = {.bufferOffset = BU_BYTES * (VkDeviceSize)g_burst_at,
+                            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {BU_W, BU_H, 1}};
+    vkCmdCopyImageToBuffer(cb, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_bu_buf, 1, &bc);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                           .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &d);
+    g_burst_at++;
+}
+
+// After the last slot's submission has finished: all slots to files (PQ codes back to sRGB for HDR, as vk_thumbs_read)
+static void burst_write(void) {
+    VkCtx *c = vk_ctx();
+    vmaInvalidateAllocation(c->vma, g_bu_alloc, 0, VK_WHOLE_SIZE);
+    int bgra = g_bu_fmt == VK_FORMAT_B8G8R8A8_UNORM || g_bu_fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    uint8_t *px = malloc(BU_BYTES), *rgb = malloc((size_t)BU_W * BU_H * 3);
+    for (int f = 0; px && rgb && f < g_burst_n; f++) {
+        memcpy(px, g_bu_ptr + BU_BYTES * (VkDeviceSize)f, BU_BYTES);
+        if (g_sc_hdr) {
+            for (size_t i = 0; i < BU_BYTES; i += 4) {
+                uint32_t v = (uint32_t)px[i] * 1023 / 255 | ((uint32_t)px[i + 1] * 1023 / 255) << 10 |
+                             ((uint32_t)px[i + 2] * 1023 / 255) << 20;
+                memcpy(px + i, &v, 4);
+            }
+            gfx_hdr_to_srgb8(px, px, BU_BYTES / 4, 0);
+        }
+        for (size_t i = 0, o = 0; i < BU_BYTES; i += 4, o += 3)
+            rgb[o] = px[i + (bgra ? 2 : 0)], rgb[o + 1] = px[i + 1], rgb[o + 2] = px[i + (bgra ? 0 : 2)];
+        char path[460];
+        snprintf(path, sizeof path, "%s/f%03d.ppm", g_burst_dir, f);
+        FILE *fp = fopen(path, "wb");
+        if (!fp) break;
+        fprintf(fp, "P6\n%d %d\n255\n", BU_W, BU_H);
+        fwrite(rgb, 1, (size_t)BU_W * BU_H * 3, fp);
+        fclose(fp);
+    }
+    free(px), free(rgb);
+    char tp[460];
+    snprintf(tp, sizeof tp, "%s/times.txt", g_burst_dir);
+    FILE *tf = fopen(tp, "w");
+    for (int f = 0; tf && f < g_burst_n; f++)
+        fprintf(tf, "%d %.3f %d\n", f, f ? (g_bu_t[f] - g_bu_t[0]) / 1e6 : 0.0, g_bu_kind[f]);
+    if (tf) fclose(tf);
+    rt_log("gfx: screen burst %s: %d presents (%dx%d)", g_burst_dir, g_burst_n, BU_W, BU_H);
+    burst_free();
+    __atomic_store_n(&g_burst_on, 0, __ATOMIC_RELEASE);
+}
+
 // The captured swapchain image as RGBA with opaque alpha (sRGB also on an HDR display); the caller frees it.
 static uint8_t *capture_rgba(void) {
     size_t n = (size_t)g_cap_w * (size_t)g_cap_h * 4;
@@ -990,6 +1121,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                   menu_overlay_frame(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), &mt, &menu_shot);
     if (!menu_shot && __atomic_exchange_n(&g_screen_on, 0, __ATOMIC_ACQ_REL)) menu_shot = g_screen_path;
     int plugin_shot = plugins_frame_wanted();   // MkwPluginApi.frame_capture: this frame, as the player sees it
+    int burst = src && __atomic_load_n(&g_burst_on, __ATOMIC_ACQUIRE) && burst_ensure();
     int cap = src && (g_capture || menu_shot || plugin_shot) && ensure_capture_buffer();
     int thumb = src && g_th_n && ensure_thumbs();
 
@@ -1098,6 +1230,15 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         last_write = 0;
     }
+    if (burst) {
+        if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+            sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
+                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        last = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        last_write = 0;
+        burst_record(cb, dst, defer);
+    }
     if (thumb) {
         if (last != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
             sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
@@ -1141,6 +1282,10 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         plat_xchg32(&g_dirty, 1);
     }
     g_frame++;
+    if (burst && g_burst_at >= g_burst_n) {
+        vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
+        burst_write();
+    }
     if (cap) {
         vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull);
         vmaInvalidateAllocation(c->vma, g_cap_alloc, 0, VK_WHOLE_SIZE);

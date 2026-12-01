@@ -74,6 +74,8 @@ static const char *const unk_name[UNK_KINDS] = {"program not translated yet", "b
 static struct {
     int on, unknown, n;
     uint64_t r[2 * SUBW_MAX];
+    uint32_t nops, cur_op, r_op[SUBW_MAX];   // MKW_SUBW_POS: the op index of each range and the op kinds
+    uint8_t r_kind[SUBW_MAX];
     uint64_t serial;
     int prog_set;
     uint16_t ssbo_set[STAGES], ubo_set;
@@ -83,7 +85,7 @@ static uint64_t n_sub, n_known, n_unk[UNK_KINDS];
 
 void nvn_subw_begin(void) {
     S.on = nvn_subw_on() != 0;
-    S.unknown = 0, S.n = 0, S.serial = 0, S.prog_set = 0, S.ubo_set = 0;
+    S.unknown = 0, S.n = 0, S.serial = 0, S.prog_set = 0, S.ubo_set = 0, S.nops = 0;
     memset(S.ssbo_set, 0, sizeof S.ssbo_set);
 }
 
@@ -96,6 +98,7 @@ static void add(uint64_t a, uint64_t n) {
     for (int i = S.n - 1; i >= 0 && i >= S.n - 16; i--)
         if (S.r[2 * i] == a && S.r[2 * i + 1] == n) return;
     if (S.n == SUBW_MAX) return unknown(UNK_FULL);
+    S.r_op[S.n] = S.nops, S.r_kind[S.n] = (uint8_t)S.cur_op;
     S.r[2 * S.n] = a, S.r[2 * S.n + 1] = n, S.n++;
 }
 
@@ -131,7 +134,9 @@ static void use(uint32_t stages) {
 }
 
 void nvn_subw_op(uint32_t op, const uint8_t *a) {
-    if (!S.on || S.unknown) return;
+    if (!S.on) return;
+    S.nops++, S.cur_op = op;
+    if (S.unknown) return;
     switch (op) {
     case OP_BIND_PROGRAM: {
         const p_bind_program *b = (const p_bind_program *)a;
@@ -160,8 +165,41 @@ void nvn_subw_op(uint32_t op, const uint8_t *a) {
     }
 }
 
+// MKW_SUBW_POS=lo-hi (diagnosis, perf fork): for submits writing guest [lo, hi), where in the submit's ops the writes
+// are (op index of the first and last such write, the ops in all, the op kinds): could a fence after the last of them
+// end an early read's wait before the rest of the frame is recorded and run.
+static void pos_log(uint64_t fence) {
+    static int on = -1;
+    static uint64_t lo, hi, nlog, nsub;
+    if (on < 0) {
+        const char *e = cfg_get("MKW_SUBW_POS");
+        on = e && sscanf(e, "%llx-%llx", (unsigned long long *)&lo, (unsigned long long *)&hi) == 2 && hi > lo;
+    }
+    if (!on) return;
+    int first = -1, last = -1, cnt = 0;
+    uint32_t kinds[4] = {0}, nk = 0;
+    for (int i = 0; i < S.n; i++) {
+        if (S.r[2 * i] >= hi || S.r[2 * i] + S.r[2 * i + 1] <= lo) continue;
+        if (first < 0) first = i;
+        last = i, cnt++;
+        int k = 0;
+        while (k < (int)nk && kinds[k] != S.r_kind[i]) k++;
+        if (k == (int)nk && nk < 4) kinds[nk++] = S.r_kind[i];
+    }
+    nsub++;
+    if (first < 0 || (++nlog > 60 && nlog % 200)) return;
+    rt_log("subw-pos: fence %llu: %d writes to %#llx-%#llx at ops %u..%u of %u (%.0f%%..%.0f%%), kinds %u %u %u %u; "
+           "first %#llx+%#llx last %#llx+%#llx; submits %llu",
+           (unsigned long long)fence, cnt, (unsigned long long)lo, (unsigned long long)hi, S.r_op[first], S.r_op[last],
+           S.nops, 100.0 * S.r_op[first] / (S.nops ? S.nops : 1), 100.0 * S.r_op[last] / (S.nops ? S.nops : 1),
+           kinds[0], kinds[1], kinds[2], kinds[3], (unsigned long long)S.r[2 * first],
+           (unsigned long long)S.r[2 * first + 1], (unsigned long long)S.r[2 * last], (unsigned long long)S.r[2 * last + 1],
+           (unsigned long long)nsub);
+}
+
 void nvn_subw_commit(uint64_t fence) {
     if (!S.on) return;
+    if (!S.unknown) pos_log(fence);
     n_sub++;
     if (S.unknown) n_unk[S.unknown - 1]++;
     else n_known++, mem_early_sub_wrote(S.r, S.n, fence);

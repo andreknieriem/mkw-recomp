@@ -288,6 +288,7 @@ static void completion_main(void *arg) {
             if (r == VK_ERROR_DEVICE_LOST) vk_exec_recent_log();
             if (r != VK_SUCCESS && r != VK_TIMEOUT) rt_fatal("vk: vkWaitSemaphores failed (%d; device lost?)", (int)r);
             vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
+            simtrace("gr", reached, want, 0);   // MKW_SIMTRACE (perf fork): the GPU's timeline reached a (waited for b)
             if (vk_sim_on()) {   // MKW_GPU_SIM: done follows the simulated GPU's clock, behind the real timeline
                 plat_mutex_lock(&st_lock);
                 uint64_t d = done, top = reached < issued ? reached : issued;
@@ -352,6 +353,7 @@ static void completion_main(void *arg) {
             uint64_t was = done;
             __atomic_store_n(&done, reached, __ATOMIC_RELEASE);
             plat_cond_broadcast(&cv_done);
+            simtrace("gd", reached, was, 0);   // MKW_SIMTRACE (perf fork): values up to a done for the waiters
             plat_mutex_unlock(&st_lock);
             vk_tl_reached(was, reached, 1);
             if (vk_tl_on() > 0) cb_log(reached - was);

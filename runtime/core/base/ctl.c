@@ -60,6 +60,12 @@ void ctl_run(char *line) {
         if (sp) *sp = 0;
         cfg_set(arg, sp ? sp + 1 : "");
         rt_log("ctl: set %s = %s at frame %llu", arg, sp ? sp + 1 : "", (unsigned long long)frame);
+    } else if (!strcmp(cmd, "screens") && *arg) {
+        char dir[400];
+        int n = 60;
+        if (sscanf(arg, "%399s %d", dir, &n) < 1) n = 60;
+        vk_present_screen_burst(dir, n);
+        rt_log("ctl: screens %s (%d) queued at frame %llu", dir, n, (unsigned long long)frame);
     } else if (!strcmp(cmd, "screen") && *arg) {
         vk_present_screen_shot(arg);
         rt_log("ctl: screen %s queued at frame %llu", arg, (unsigned long long)frame);

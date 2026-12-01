@@ -210,6 +210,7 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]);
 void vk_present_capture(int on);
 int vk_present_captured(const uint8_t **px, int *w, int *h, VkFormat *fmt);
 void vk_present_screen_shot(const char *path);   // the next swapchain image to path as PNG (ctl "screen")
+void vk_present_screen_burst(const char *dir, int n);   // the next n presents to dir/fNNN.ppm (ctl "screens")
 
 // The window system's part of device creation (gfx_window_sdl.c): the instance
 // extensions a surface needs (their count, at most max), and whether a queue family of pd can present to it.

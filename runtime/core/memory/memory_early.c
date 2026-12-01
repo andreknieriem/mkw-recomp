@@ -143,11 +143,11 @@ void mem_early_wait(uint64_t fence) {
             if (before[i] != after[i]) nd++, hi = i, lo = lo < 0 ? i : lo;
         int o = (int)(wq.addr & (PAGE - 1) & ~15ull);
         rt_log("mem: early-read wait at frame %llu changed %d bytes of page %#llx (offsets %#x-%#x); at %#llx without "
-               "the wait %02x%02x%02x%02x %02x%02x%02x%02x, with it %02x%02x%02x%02x %02x%02x%02x%02x",
+               "the wait %02x%02x%02x%02x %02x%02x%02x%02x, with it %02x%02x%02x%02x %02x%02x%02x%02x; by exe+%#llx",
                (unsigned long long)wq.frame, nd, (unsigned long long)wq.page, lo, hi, (unsigned long long)(wq.page + o),
                before[o], before[o + 1], before[o + 2], before[o + 3], before[o + 4], before[o + 5], before[o + 6],
                before[o + 7], after[o], after[o + 1], after[o + 2], after[o + 3], after[o + 4], after[o + 5],
-               after[o + 6], after[o + 7]);
+               after[o + 6], after[o + 7], (unsigned long long)(wq.pc - plat_exe_base()));
         plat_mutex_unlock(&diff_lock);
     }
     __atomic_add_fetch(&waits, 1, __ATOMIC_RELAXED);
