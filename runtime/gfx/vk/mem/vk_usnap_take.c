@@ -66,8 +66,8 @@ static int mode(void) {
 // start the frame's big submission before it: 4 players, Steam Machine, 4.7 ms a frame closing the episode, the replay
 // starting 7.4 ms after the submit (s149, simtrace gr/gd, 01/12/2026). A fresh malloc of several MiB is fresh pages
 // from the kernel each time: a fault per 4 KiB page at the first write (#1007 found the same for the recording copies).
-#define POOL_N 8
-#define POOL_MAX (96ull << 20)
+#define POOL_N 16
+#define POOL_MAX (128ull << 20)
 static PlatMutex pool_lock = PLAT_MUTEX_INIT;
 static struct { uint8_t *p; uint64_t cap; } pool[POOL_N];
 static int npool;

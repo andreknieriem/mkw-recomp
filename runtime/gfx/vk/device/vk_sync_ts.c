@@ -4,6 +4,7 @@
 
 #include "gfx.h"
 #include "vk.h"
+#include "prof.h"
 #include "vk_sync_ts.h"
 #include "platform/platform.h"
 
@@ -59,6 +60,9 @@ static void ts_read_cb(void *arg) {   // completion thread, in submission order
         uint64_t s = v[0] & ts_mask, e = v[1] & ts_mask;
         if (e >= s) {
             uint64_t from = s > ts_last_end ? s : ts_last_end;
+            // MKW_SIMTRACE (perf fork): a part's GPU time and the GPU's idle gap before it (0: it queued behind the last)
+            simtrace("gp", t->fence, (uint64_t)((double)(e - s) * ts_period),
+                     s > ts_last_end && ts_last_end ? (uint64_t)((double)(s - ts_last_end) * ts_period) : 0);
             if (e > from) {
                 int64_t ns = (int64_t)((double)(e - from) * ts_period);
                 plat_add64(&ts_busy_ns, ns);
