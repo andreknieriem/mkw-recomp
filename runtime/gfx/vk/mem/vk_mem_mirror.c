@@ -178,12 +178,14 @@ static void mirror_create(PoolRec *r) {
     if (r1 >= SNAP_REGIONS) return refuse(r, MR_UNTRACKED, "outside the write-watched address space");
     uint64_t used, budget;
     int exact;
-    // MKW_MIRROR_RESERVE (perf fork; default 8): the budget's 1/N kept free of mirrors. At 1080 lines 4 players kept
-    // 30-100 MiB of pools imported, read over PCIe, in most races on the 8 GB Steam Machine (s168-s174, 01/12/2026).
+    // MKW_MIRROR_RESERVE (perf fork; default 16, upstream's 8): the budget's 1/N kept free of mirrors. A pool refused
+    // here stays imported for the whole run, read over PCIe. 1080 lines, 4 players, 8 GB Steam Machine: with 8 one race
+    // in four kept 105-144 MiB imported and ran 23.7 fps against 28 (GPU 23 against 17.5 ms; s169, s180); with 16 none
+    // stayed imported and the mean was the same (s177: 28.15 against 28.2 fps), VRAM 6.6 of 7.5 GiB in use.
     static int reserve_div = -1;
     if (reserve_div < 0) {
         const char *e = cfg_get("MKW_MIRROR_RESERVE");
-        reserve_div = e && atoi(e) >= 4 ? atoi(e) : 8;
+        reserve_div = e && atoi(e) >= 4 ? atoi(e) : 16;
     }
     if (vk_mem_vram(&used, &budget, &exact) && used + n + budget / (uint64_t)reserve_div > budget) {
         char why[128];
