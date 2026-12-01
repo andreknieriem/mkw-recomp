@@ -22,6 +22,7 @@
 #include "vk.h"
 #include "vk_usnap_int.h"
 #include "platform/platform.h"
+#include "tex.h"
 
 // MKW_USNAP_CMP_X=1 (a measurement, with MKW_USNAP_AT_SUBMIT): the take also copies the storage and vertex buffer
 // ranges the submission binds (xr), and the recording counts per frame those the game rewrote since the submit: what
@@ -30,6 +31,7 @@ typedef struct { uint64_t lo, hi, off; int kind; } XRng;   // kind 0 SSBO, 1 ver
 
 struct UsnapTake {
     UsnapTake *next;
+    uint64_t cap;  // bytes' size (MKW_USNAP_TAKE_FAST: a pooled buffer may be larger than the ranges)
     XRng *xr;
     int nxr;
     uint8_t *xbytes;
@@ -58,9 +60,71 @@ static int mode(void) {
     return m;
 }
 
+// MKW_USNAP_TAKE_FAST (perf fork; default 1, 0 as before, "ab"): the take's byte buffer comes from a pool of kept ones
+// instead of a malloc a submission, and the copy is split over the texture workers. The take runs on the game's thread
+// under the queue order's lock for a held submission (nvn_qorder.c close_episode -> held_fill), and the replay cannot
+// start the frame's big submission before it: 4 players, Steam Machine, 4.7 ms a frame closing the episode, the replay
+// starting 7.4 ms after the submit (s149, simtrace gr/gd, 01/12/2026). A fresh malloc of several MiB is fresh pages
+// from the kernel each time: a fault per 4 KiB page at the first write (#1007 found the same for the recording copies).
+#define POOL_N 8
+#define POOL_MAX (96ull << 20)
+static PlatMutex pool_lock = PLAT_MUTEX_INIT;
+static struct { uint8_t *p; uint64_t cap; } pool[POOL_N];
+static int npool;
+static uint64_t pool_bytes;
+static uint64_t st_n, st_bytes, st_ns_collect, st_ns_alloc, st_ns_copy, st_reused, st_made;
+
+static int fast(void) {
+    static int m = -1;
+    if (m < 0) m = rt_knob("USNAP_TAKE_FAST", "1");
+    return RT_KNOB_ON(m);
+}
+
+static uint8_t *buf_get(uint64_t need, uint64_t *cap) {
+    plat_mutex_lock(&pool_lock);
+    int best = -1;
+    for (int i = 0; i < npool; i++)   // the smallest that fits, at most half as large again
+        if (pool[i].cap >= need && pool[i].cap <= need + need / 2 && (best < 0 || pool[i].cap < pool[best].cap)) best = i;
+    if (best >= 0) {
+        uint8_t *p = pool[best].p;
+        *cap = pool[best].cap, pool_bytes -= pool[best].cap;
+        pool[best] = pool[--npool];
+        st_reused++;
+        plat_mutex_unlock(&pool_lock);
+        return p;
+    }
+    st_made++;
+    plat_mutex_unlock(&pool_lock);
+    *cap = ((need + need / 8) + 0xffff) & ~0xffffull;   // an eighth more, rounded to 64 KiB: the next frame's differs a little
+    return malloc(*cap);
+}
+
+static void buf_put(uint8_t *p, uint64_t cap) {
+    if (!p) return;
+    plat_mutex_lock(&pool_lock);
+    while (npool && (npool == POOL_N || pool_bytes + cap > POOL_MAX)) {   // the oldest goes
+        free(pool[0].p), pool_bytes -= pool[0].cap;
+        for (int i = 1; i < npool; i++) pool[i - 1] = pool[i];
+        npool--;
+    }
+    if (cap <= POOL_MAX) pool[npool].p = p, pool[npool].cap = cap, npool++, pool_bytes += cap, p = NULL;
+    plat_mutex_unlock(&pool_lock);
+    free(p);
+}
+
+typedef struct { const UsnapTake *t; int from[17]; } CopyJob;
+static void copy_part(void *ctx, uint32_t k) {
+    const CopyJob *j = ctx;
+    const UsnapTake *t = j->t;
+    for (int i = j->from[k]; i < j->from[k + 1]; i++)
+        mem_copy_out(t->bytes + t->off[i], t->rng[i].lo, t->rng[i].hi - t->rng[i].lo);
+}
+
 void *vk_usnap_take(const uint64_t *handles, int n) {
     int m = mode();
     if (!m || !RT_KNOB_ON(m) || n <= 0) return NULL;
+    int f = fast();
+    uint64_t t0 = plat_now_ns();
     static _Thread_local RngVec v;
     v.n = 0;
     for (int i = 0; i < n; i++)
@@ -78,8 +142,38 @@ void *vk_usnap_take(const uint64_t *handles, int n) {
             if (v.r[i].hi > hi) hi = v.r[i].hi;
         t->rng[t->nrng] = (Rng){lo, hi}, t->off[t->nrng++] = total, total += hi - lo;
     }
-    if (total && !(t->bytes = malloc(total))) rt_fatal("vk_usnap: out of memory (take of %llu bytes)", (unsigned long long)total);
-    for (int i = 0; i < t->nrng; i++) mem_copy_out(t->bytes + t->off[i], t->rng[i].lo, t->rng[i].hi - t->rng[i].lo);
+    uint64_t t1 = plat_now_ns();
+    if (total) {
+        if (f) t->bytes = buf_get(total, &t->cap);
+        else t->bytes = malloc(total), t->cap = 0;
+        if (!t->bytes) rt_fatal("vk_usnap: out of memory (take of %llu bytes)", (unsigned long long)total);
+    }
+    uint64_t t2 = plat_now_ns();
+    int parts = f && total >= (1u << 20) && t->nrng >= 16 ? tex_par_threads() : 1;
+    if (parts > 16) parts = 16;
+    if (parts > 1) {   // cut by bytes: ranges of about total / parts each
+        CopyJob j = {t, {0}};
+        int k = 1;
+        uint64_t per = total / (uint64_t)parts;
+        for (int i = 0; i < t->nrng && k < parts; i++)
+            if (t->off[i] >= per * (uint64_t)k) j.from[k++] = i;
+        while (k <= parts) j.from[k++] = t->nrng;
+        tex_par_for((uint32_t)parts, copy_part, &j);
+    } else {
+        for (int i = 0; i < t->nrng; i++) mem_copy_out(t->bytes + t->off[i], t->rng[i].lo, t->rng[i].hi - t->rng[i].lo);
+    }
+    uint64_t t3 = plat_now_ns();
+    plat_mutex_lock(&pool_lock);
+    st_n++, st_bytes += total, st_ns_collect += t1 - t0, st_ns_alloc += t2 - t1, st_ns_copy += t3 - t2;
+    if (st_n == 1800) {
+        rt_log("vk_usnap: take on the game's thread per submission: %.0f KiB, %.3f ms collecting and merging, %.3f ms "
+               "for the buffer, %.3f ms copying%s; buffers kept %d (%.1f MiB), reused %llu, made %llu (MKW_USNAP_TAKE_FAST)",
+               st_bytes / 1800.0 / 1024.0, st_ns_collect / 1800.0 / 1e6, st_ns_alloc / 1800.0 / 1e6,
+               st_ns_copy / 1800.0 / 1e6, f ? " (pooled, split over the texture workers)" : "", npool,
+               pool_bytes / 1048576.0, (unsigned long long)st_reused, (unsigned long long)st_made);
+        st_n = st_bytes = st_ns_collect = st_ns_alloc = st_ns_copy = st_reused = st_made = 0;
+    }
+    plat_mutex_unlock(&pool_lock);
     static int xon = -1;
     if (xon < 0) xon = cfg_get("MKW_USNAP_CMP_X") ? atoi(cfg_get("MKW_USNAP_CMP_X")) > 0 : 0, x_vbuf = xon && atoi(cfg_get("MKW_USNAP_CMP_X")) > 1;
     if (xon) take_extra(t, handles, n);
@@ -200,5 +294,7 @@ const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi) {
 
 void usnap_take_free(UsnapTake *t) {
     if (!t) return;
-    free(t->rng), free(t->off), free(t->bytes), free(t->xr), free(t->xbytes), free(t);
+    if (t->cap) buf_put(t->bytes, t->cap);
+    else free(t->bytes);
+    free(t->rng), free(t->off), free(t->xr), free(t->xbytes), free(t);
 }
