@@ -360,6 +360,7 @@ int rt_knob(const char *name, const char *def);
 int rt_spin_less(void);   // kernel.c: MKW_SPIN_LESS (experiment, perf-deck)
 // "players" (4 and up): on or off by the views drawn, from MKW_<name>_PLAYERS ("1,1,0,0": on for 1 and 2 players)
 int rt_knob_players_on(int mode);
+int rt_players_int(const char *list_key, int def, int max);   // perf.c: a number per players from a _PLAYERS list
 #define RT_KNOB_ON(mode) ((mode) >= 4 ? rt_knob_players_on(mode) : (mode) == 2 ? rt_ab() : (mode) == 3 ? !rt_ab() : (mode))
 extern volatile uint64_t nvn_timestamp_last; // nvn_ext.c: the counter timestamp the game read last (ticks)
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and

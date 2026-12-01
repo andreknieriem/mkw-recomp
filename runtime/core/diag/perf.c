@@ -265,6 +265,27 @@ int rt_knob(const char *name, const char *def) {
     return !strcmp(e, "ab") ? 2 : !strcmp(e, "ba") ? 3 : strcmp(e, "0") != 0;
 }
 
+// Entry n-1 of list_key (MKW_..._PLAYERS) as a number for n views (vk_exec_views, 1 before any race frame); def when
+// the list is unset or shorter. max: the largest entry instead (what to provision for).
+int rt_players_int(const char *list_key, int def, int max) {
+    const char *l = cfg_get(list_key);
+    if (!l || !*l) return def;
+    if (max) {
+        int m = def;
+        for (const char *p = l; p; p = strchr(p, ','), p = p ? p + 1 : NULL)
+            if (atoi(p) > m) m = atoi(p);
+        return m;
+    }
+    int n = vk_exec_views();
+    if (n < 1) n = 1;
+    if (n > 4) n = 4;
+    for (int k = 1; k < n && l; k++) {
+        l = strchr(l, ',');
+        if (l) l++;
+    }
+    return l && *l && *l != ',' ? atoi(l) : def;
+}
+
 int rt_knob_players_on(int mode) {
     int i = mode - 4;
     if (i < 0 || i >= nknob_players) return 1;

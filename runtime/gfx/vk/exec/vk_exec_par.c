@@ -87,7 +87,7 @@ typedef struct {
 enum { WHY_REPORT, WHY_RESET, WHY_COND, WHY_QUEUE, WHY_FEW, WHY_BUSY, WHY_TEMPORAL, WHY_N };
 
 static struct {
-    int mode, walk_diag, threads, chunk_draws, first_draws, reverse, warm, depth_off;
+    int mode, walk_diag, threads, active, by_players, draws_by_players, chunk_draws, first_draws, reverse, warm, depth_off;
     int order[MAX_CHUNKS], norder;   // MKW_REPLAY_PAR_ORDER=a,b,c...: the first chunks taken in that order
     int cut, cut_op;                 // MKW_REPLAY_PAR_CUT, MKW_REPLAY_PAR_CUT_OP
     int oplog[2];                    // MKW_REPLAY_PAR_OPLOG
@@ -688,8 +688,9 @@ static void worker_main(void *arg) {
         plat_mutex_lock(&P.lock);
         while (P.gen == seen) plat_cond_wait(&P.work, &P.lock);
         seen = P.gen;
+        int skip = t > P.active;   // MKW_REPLAY_PAR_THREADS=players: not this submission's
         plat_mutex_unlock(&P.lock);
-        take_chunks(t, seen);
+        if (!skip) take_chunks(t, seen);
     }
 }
 
@@ -705,6 +706,10 @@ static void setup(void) {
     P.walk_diag = e && atoi(e) > 0;
     e = cfg_get("MKW_REPLAY_PAR_DRAWS");
     P.chunk_draws = e && atoi(e) > 0 ? atoi(e) : 384;
+    // "players" (perf fork): MKW_REPLAY_PAR_DRAWS_PLAYERS per submission, e.g. 512,512,128,128. 4 players on the Steam
+    // Machine with the early-read waits, MKW_REPLAY_PAR_INPASS=1: 128 draws on 4 threads 26.4 fps against 23.1 with 512
+    // on 3 (s156, 01/12/2026): six ~15,000-op chunks, one view's pass each, held the frame's replay to 24 ms.
+    P.draws_by_players = e && !strcmp(e, "players");
     // MKW_REPLAY_PAR_WARM (120): submissions replayed serially first, so the lazily set up switches and caches settle.
     // mkw --replay sets 0: a capture holds 12-16 submissions, and with 120 none was ever recorded in chunks.
     e = cfg_get("MKW_REPLAY_PAR_WARM");
@@ -731,7 +736,13 @@ static void setup(void) {
     // from 22.1-22.9 to 21.1 (Ryzen 5 7535HS, 6 cores and 12 threads, simulated GPU; sim2-t5b against sim2-t3b,
     // sim2-tr and sim2-notr).
     P.threads = e ? atoi(e) : cpus >= 12 ? 5 : cpus >= 8 ? 3 : cpus >= 4 ? 2 : 1;
+    // "players" (perf fork): MKW_REPLAY_PAR_THREADS_PLAYERS, e.g. 5,5,3,3; the largest entry is started and each
+    // submission uses its player count's (P.active). Steam Machine (6 cores, 12 threads), 4 players with the early-read
+    // waits: 3 threads 22.8 fps, 5 20.8, 7 17.5, 9 16.8 (s143/s144, 01/12/2026): fewer leave the game's threads their
+    // cores, and the game is on the frame's critical path then too.
+    if (e && !strcmp(e, "players")) P.by_players = 1, P.threads = rt_players_int("MKW_REPLAY_PAR_THREADS_PLAYERS", 5, 1);
     if (P.threads < 0) P.threads = 0;   // 0: the chunks in order on the replay thread (a check of the chunking alone)
+    P.active = P.threads;
     // MKW_REPLAY_PAR_DEPTH=0 (a measurement): as before 07/11/2026, chunks after the first clear depth layer by layer
     // and are cut between the layers of one depth image.
     e = cfg_get("MKW_REPLAY_PAR_DEPTH");
@@ -758,6 +769,7 @@ static void setup(void) {
     for (const char *s = e; s && !P.reverse && *s && P.norder < MAX_CHUNKS; s += strcspn(s, ","), s += *s == ',')
         P.order[P.norder++] = atoi(s);
     if (P.threads > MAX_THREADS) P.threads = MAX_THREADS;
+    P.active = P.threads;
     if (P.walk_diag) rt_log("vk: light walk of each submission before its replay (MKW_REPLAY_WALK, a measurement)");
     if (!P.mode) return;
     plat_cond_init(&P.work), plat_cond_init(&P.finished);
@@ -844,7 +856,11 @@ int vk_exec_par(VkExec *ex, const uint64_t *handles, int n, int diag) {
     // MKW_REPLAY_PAR_PIPE: chunks handed out from the walk (publish) once prescan rules out an op it could not leave;
     // the diagnoses that pick the chunks' order need them all first
     P.pipe_now = RT_KNOB_ON(P.pipe) && !P.reverse && !P.norder;
-    P.head_now = P.pipe_now && P.threads && P.head_draws > 0 && !(P.head_ab && rt_ab()), P.head_at = -1;
+    if (P.by_players) {   // read under P.lock by the woken threads (job_start takes it after this)
+        int a = rt_players_int("MKW_REPLAY_PAR_THREADS_PLAYERS", P.threads, 0);
+        P.active = a < 0 ? 0 : a > P.threads ? P.threads : a;
+    }
+    P.head_now = P.pipe_now && P.active && P.head_draws > 0 && !(P.head_ab && rt_ab()), P.head_at = -1;
     if (P.pipe_now && !P.head_now) {
         int nupd, ncond, nq;
         P.ntid = P.pre_from = 0;
@@ -863,7 +879,10 @@ int vk_exec_par(VkExec *ex, const uint64_t *handles, int n, int diag) {
         P.qleft = nq;
     }
     P.t_walk = kern_now_ns(), P.wdraws = 0;
-    int r = plan(ex, handles, n, P.chunk_draws);
+    int draws = P.chunk_draws;
+    if (P.draws_by_players) draws = rt_players_int("MKW_REPLAY_PAR_DRAWS_PLAYERS", 384, 0);
+    if (draws < 16) draws = 16;
+    int r = plan(ex, handles, n, draws);
     if (r == 2) return P.n_serial[WHY_FEW]++, 2;   // the head took it all
     if (!r || P.nch < 2) {
         if (P.nch < 2) P.n_serial[WHY_FEW]++;   // (bail already stops when chunks are out)
@@ -886,7 +905,7 @@ int vk_exec_par(VkExec *ex, const uint64_t *handles, int n, int diag) {
     // order as they are ready. Taking a chunk too, it sent the ready ones only after recording its own (a 384-768 draw
     // one, 3-4 ms): first send 4.6 ms after the chunks began against 1.3, the GPU starting 7-12 ms after the game's last
     // submit against 2-4 serial (pp60a, 16/11/2026).
-    if (!P.pipe_now || !P.threads) take_chunks(0, P.gen);
+    if (!P.pipe_now || !P.active) take_chunks(0, P.gen);
     send_ready(1);
     uint64_t t2 = kern_now_ns();
     for (int k = 0; k + 1 < P.nch && k < CH_STAT; k++) P.ch_draws[k] += P.ch[k + 1].op0 - P.ch[k].op0;   // (ops, really)
