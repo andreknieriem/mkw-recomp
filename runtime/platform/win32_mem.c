@@ -342,8 +342,8 @@ int plat_shadow_stack(unsigned *flags) {
 }
 
 // A fresh process gets a fresh layout: Windows places DLLs, heaps and thread stacks at random addresses. The parent
-// waits and exits with the child's code.
-void plat_reexec(void) {
+// waits for the child and has its exit code.
+int plat_run_again(void) {
     fflush(stdout);
     fflush(stderr);
     STARTUPINFOW si = {.cb = sizeof si};
@@ -353,12 +353,18 @@ void plat_reexec(void) {
         fprintf(stderr, "FATAL: re-running the process failed (error %lu)\n", GetLastError());
         ExitProcess(70);
     }
+    free(cmd);
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 70;
     GetExitCodeProcess(pi.hProcess, &code);
-    ExitProcess(code);
+    CloseHandle(pi.hProcess);
+    return (int)code;
 }
+
+void plat_reexec(void) { ExitProcess((UINT)plat_run_again()); }
+
+void plat_exec_fresh(void) {}   // the start screen is another process's child here: it has nothing of the game's
 
 int plat_mem_read(uint64_t addr, void *out, size_t n) {
     SIZE_T got = 0;

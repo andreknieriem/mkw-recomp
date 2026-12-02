@@ -427,6 +427,10 @@ typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; 
 const RtConfig *rt_config(void);
 void rt_boot_event(const char *what, Cpu *c, const char *detail);   // checkpoint log; "nvn" ends --boot
 void rt_boot(void);                                        // boot.c
+// Close game (main.c): 1 when a start screen started this game, so there is one to go back to; rt_back_to_start ends
+// the game's process for it (the saves are finished and the mods' on_exit ran before the call).
+int rt_from_start_screen(void);
+_Noreturn void rt_back_to_start(void);
 // Modes of mkw. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.

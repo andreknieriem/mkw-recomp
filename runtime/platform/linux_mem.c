@@ -661,6 +661,8 @@ void plat_reexec(void) {
     _exit(70);
 }
 
+int plat_run_again(void) { plat_reexec(); }
+
 int plat_mem_read(uint64_t addr, void *out, size_t n) {
     struct iovec local = {out, n}, remote = {(void *)(uintptr_t)addr, n};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)n;

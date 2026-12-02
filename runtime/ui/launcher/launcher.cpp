@@ -64,6 +64,7 @@
 #include "ui/menu/menu_look.h"
 #include "ui/menu/option_rows.h"
 #include "ui/menu/settings_tabs.h"
+#include "ui/shell/host/shell.h"
 
 extern "C" {
 #include "cfg.h"
@@ -107,7 +108,7 @@ static struct {
     Uint32 picked_event;            // dialogs can finish on another thread: consume their result on the UI thread
     int picking;
     int steam_art;                  // Add to Steam pressed: the library images are drawn before the next frame
-    int directory_restart;
+    int directory_restart;          // start this program again on Quit: another game folder, or the new interface
     char source[1024];              // the player's copy: a folder, or a .nup file, from the dialogs
     int link_romfs;                 // 0 copy it into the game folder, 1 use it where it is
     int tools;                      // the setup tools are there
@@ -781,6 +782,42 @@ static void shortcut_card(float w) {
     }
 }
 
+// The new start screen and menu (ui/shell, mkw.ini [ui] shell = native) offered on the main page until it is tried or
+// put off; Settings, General, Interface switches between the two at any time (this program starts again on the one
+// chosen at once: shell_switch_wanted). Try it starts this program again on it.
+static bool newui_asked(void) {
+    const char *v = cfg_get("MKW_NEWUI_ASKED");
+    return (v && *v && strcmp(v, "0")) || !strcmp(cfg_value("MKW_SHELL"), "native");
+}
+
+static void newui_card(float w) {
+    card_begin(w);
+    float right = ImGui::GetCursorScreenPos().x + w - 2 * card_pad();
+    ImGui::TextUnformatted(menu_text(UI_LAUNCH_NEWUI_TITLE));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w - 2 * card_pad());
+    ImGui::TextColored(col4(LOOK_HEADING), "%s", menu_text(UI_LAUNCH_NEWUI_BODY));
+    char where[256];   // where to go back, in the menu's own words
+    snprintf(where, sizeof where, "%s > %s > %s", menu_text(UI_LAUNCH_SETTINGS), menu_text(UI_MENU_TAB_GENERAL),
+             menu_text(UI_MENU_SHELL));
+    ImGui::TextColored(col4(LOOK_DIM), "%s", where);
+    ImGui::PopTextWrapPos();
+    bool try_it = ImGui::Button(menu_text(UI_LAUNCH_NEWUI_TRY));
+    same_line_if_fits(menu_text(UI_LAUNCH_NOT_NOW), right);
+    bool later = ImGui::Button(menu_text(UI_LAUNCH_NOT_NOW));
+    card_end(LOOK_ACCENT_HOT, with_alpha(LOOK_ACCENT, 40));
+    if (!try_it && !later) return;
+    cfg_set("MKW_NEWUI_ASKED", "1");
+    if (!try_it) {
+        opt_save_soon();
+        return;
+    }
+    cfg_set("MKW_SHELL", "native");
+    if (!cfg_save()) rt_log("launcher: the new interface was chosen but mkw.ini could not be written");
+    rt_log("launcher: the new interface, starting again on it");
+    L.directory_restart = 1, L.result = LAUNCHER_QUIT;   // the same program again: main.c picks the start screen
+}
+
+
 // How the last game ended (launcher_lastrun.h), when it did not end well: a known problem with the button to its
 // issue, one an update fixes (the update's own card offers it), or an unknown error with the bug form. Close hides it.
 static void lastrun_row(float bw) {
@@ -1010,6 +1047,12 @@ static void page_main(float w, float h) {
     if (uw >= 360 * s) {
         ImGui::SetCursorScreenPos(ImVec2(w - edge - uw, 40 * s));
         update_card(uw);
+        // the new interface's offer under it (or in its place), apart from the column's own cards
+        if (files && !newui_asked()) {
+            float y = ImGui::GetCursorScreenPos().y;
+            ImGui::SetCursorScreenPos(ImVec2(w - edge - uw, y > 40 * s + 1 ? y + 12 * s : y));
+            newui_card(uw);
+        }
     }
     ImGui::SetCursorScreenPos(ImVec2(left, h - 48 * s - lh));
     char state[160];
@@ -2382,6 +2425,10 @@ extern "C" int launcher_run(void) {
             L.page_t0 = 0;
         ImGui::Render();
         L.save_pending = opt_save_tick(0);
+        if (shell_switch_wanted(0)) {   // the new one chosen in Settings, General, Interface: it starts here at once
+            if (!cfg_save()) rt_log("launcher: the new interface was chosen but mkw.ini could not be written");
+            L.directory_restart = 1, L.result = LAUNCHER_QUIT;
+        }
         SDL_SetRenderDrawColor(L.ren, 0, 0, 0, 255);
         SDL_RenderClear(L.ren);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), L.ren);
