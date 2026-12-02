@@ -221,6 +221,7 @@ int mem_spill_on(void);
 uint64_t mem_spill(uint64_t lo, uint64_t hi);
 void mem_spill_reserve(uint64_t bytes);                    // free bytes the spill file leaves on its volume (2 GiB)
 int64_t mem_spill_pages(void);                             // pages spilled now
+int64_t mem_spill_hold_max_us(void);   // the longest frz_lock hold of a spill chunk since the last call
 void mem_spill_stats(int64_t out[5]);                      // spilled now; totals: spilled, of them zero, filled by an
                                                            // access, filled by a thaw
 // MKW_EARLY_READ=1 (memory_early.c, a diagnosis): the pages a submit's GPU work writes are watched from the submit
