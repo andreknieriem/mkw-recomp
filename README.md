@@ -195,6 +195,7 @@ Everything generated goes to `build/`, never to git.
 | [tools/](tools/README.md) | Analysis, setup, build, game runs, diagnostics |
 | [tests/](tests/README.md) | Tests without the game or a GPU, run in the CI on Linux and Windows |
 | [docs/](docs/README.md) | Research, sources, performance |
+| [third_party/](third_party/README.md) | Sources built into the Linux runtime: the FidelityFX SDK's FSR 3 upscaler |
 | `.github/` | CI, issue and pull request templates |
 
 At the root: `pyproject.toml` and `uv.lock` (the tools' Python environment), `.gitignore`, `.gitattributes`

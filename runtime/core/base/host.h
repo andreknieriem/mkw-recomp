@@ -339,6 +339,8 @@ void rt_patch_hosts(void);                                 // before the dispatc
 void rt_patch_switch(int set, int on);                     // at run time (live settings): each site takes the new code
                                                            // the next time it runs
 int64_t frame_step_world_us(void);                         // game time since the phase MKW_SEQ_UNTIL waits for, -1 before
+int64_t frame_ab_clock_us(void);                           // the A/B blocks' clock: that one, or without MKW_SEQ_UNTIL
+                                                           // from the first race's first frame; -1 before
 void ctl_init(void);                                       // MKW_CTL=<fifo>: commands to the running game (ctl.c)
 void ctl_run(char *line);                                  // one ctl command now (MKW_SEQ_CTL, seqwatch.c)
 void rt_shot_request(const char *path);                    // the next presented frame to path, full size (boot.c)
@@ -349,7 +351,7 @@ int frame_logic_hz_set(void);                              // game.c: MKW_LOGIC_
 int frame_logic_hz(void);                                  // game.c MKW_LOGIC_HZ: game steps and vsync ticks a second (60)
 void frame_logic_hz_60(void);                              // patches.c: the version has no logichz set, 60 whatever it says
 void frame_logic_hz_reread(void);                          // probes: the next frame_logic_hz reads MKW_LOGIC_HZ again
-// In-launch A/B measurement: MKW_AB=<seconds> splits the world clock (frame_step_world_us) into blocks of that much
+// In-launch A/B measurement: MKW_AB=<seconds> splits the A/B clock (frame_ab_clock_us) into blocks of that much
 // game time in the order A B B A (repeated; B A A B with MKW_AB_INVERT=1); rt_ab() is 1 in the B blocks, 0 in A
 // blocks, before the world clock and without MKW_AB. rt_knob(name, def) reads the switch MKW_<name> once per call
 // (def when unset): 0 off, 2 for "ab" (on in the B blocks only), 3 for "ba" (on in the A blocks only: a switch that is

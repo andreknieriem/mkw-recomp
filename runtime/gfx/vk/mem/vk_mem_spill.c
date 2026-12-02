@@ -8,9 +8,9 @@
 // imports a pool half spilled; the order pool_lock then frz_lock is lazy_back's own. Each step first hands the write
 // watch's marks of its pages to the generation table (vk_mem_changed), outside pool_lock: a page still marked written
 // is not spilled (memory_spill.c), and dropping it would lose a write the texture checks have not seen.
-// MKW_MEM_SPILL_MIB_S (perf fork, default 32; 0 no limit): the sweep spills at most that many MiB a second. At a race's
+// MKW_MEM_SPILL_MIB_S (default 32; 0 no limit): the sweep spills at most that many MiB a second. At a race's
 // start it found 40-120 MiB at once, and spilling them in one go held frz_lock and pool_lock through the game's first
-// race frames: a 58-108 ms frame, growing with the amount (s197). Spread out, each step waits its turn.
+// race frames: a 58-108 ms frame, growing with the amount (Steam Machine, 4 players). Spread out, each step waits its turn.
 #include <stdlib.h>
 #include <string.h>
 

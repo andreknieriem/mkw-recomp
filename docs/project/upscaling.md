@@ -7,7 +7,7 @@ run them; the game's own picture and pacing stay).
 
 | Setting | Values | What it does |
 |---|---|---|
-| `temporal` | `off`, `dlss`, `fsr3` | NVIDIA DLSS Super Resolution (RTX GPUs; `nvngx_dlss.dll`) or AMD FSR 3.1 (any GPU; `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, or the older `amd_fidelityfx_vk.dll`) in the place of the game's own upscale. FSR 3.1 live; DLSS at the next start when the game started without it. Without a usable engine the game keeps its own resolution and the log says why |
+| `temporal` | `off`, `dlss`, `fsr3` | NVIDIA DLSS Super Resolution (RTX GPUs; `nvngx_dlss.dll`) or AMD FSR 3.1 (any GPU; on Windows `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, or the older `amd_fidelityfx_vk.dll`; built in on Linux) in the place of the game's own upscale. FSR 3.1 live; DLSS at the next start when the game started without it. Without a usable engine the game keeps its own resolution and the log says why |
 | `temporal_quality` | `native`, `quality`, `balanced`, `performance`, `ultra` | The share of the screen's lines the race renders at (100, 67, 58, 50, 33 %). The game renders at most 1440 lines. At the next start |
 | `dlss_preset` | `default`, `j`, `k`, `l`, `m` | DLSS's model. Live |
 | `temporal_sharpness` | `0`..`100` | FSR 3.1's sharpening. Live |
@@ -37,7 +37,8 @@ The libraries are not in the package (NVIDIA's licence forbids shipping DLSS's f
 releases next to `mkw.exe` (`tools/prepare/libs.py`, the files and their sha256 in `libs.tsv`), and the option row
 shows the progress; they load at the next start. A file already there is kept, so a newer DLSS put there by hand
 stays. On Linux only DLSS and DLSS frame generation, into the game folder (the AppImage's own folder is read-only):
-FSR 3.1 has no Linux library and runs only on Windows.
+FSR 3.1's upscaler needs no download there, it is built into the runtime (AMD's FidelityFX SDK 1.1.4,
+`third_party/FidelityFX`), also per view in 3-4 player split screen; FSR frame generation has no Linux library.
 
 ## With everything off
 
@@ -65,7 +66,8 @@ place of that dispatch (or of the SMAA blend: DLAA), with:
 - the tonemapped scene before SMAA as colour, the scene's D32 depth.
 
 DLSS and DLSS Frame Generation go through NGX, loaded from the NVIDIA driver at run time (no NVIDIA SDK in the build);
-FSR 3.1 through AMD's FidelityFX API DLLs (`runtime/third_party/ffx_sdk`, MIT headers). Frame generation keeps the
+FSR 3.1 through AMD's FidelityFX API DLLs on Windows (`runtime/third_party/ffx_sdk`, MIT headers) and on Linux through
+the SDK's upscaler built in (`vk_tmp_fsr3_sdk.cpp`, one context per split-screen view). Frame generation keeps the
 port's presenter (`vk_framegen.c`): only the frame synthesis changes. Reflex: `vk_reflex.c` / `vk_latency.c`.
 
 The player's kart moves with the camera, so camera motion is wrong for it: near pixels in the kart's part of the screen
