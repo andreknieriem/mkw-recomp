@@ -359,26 +359,27 @@ static void engine_note(int state) {
 }
 
 // The libraries the upscaler, the frame generation engine and RenHDrum picked now need (tools/prepare/libs.tsv's
-// features), fetched beside the program when that pick changes (ui/launcher/libs_fetch.cpp): players had to download
-// and copy them by hand. Windows only, where the runtime loads them; DLSS only for an NVIDIA card, its licence's
-// condition.
+// features), fetched beside the program (on Linux into the game folder) when that pick changes
+// (ui/launcher/libs_fetch.cpp): players had to download and copy them by hand. DLSS only for an NVIDIA card, its
+// licence's condition. On Linux only DLSS and its frame generation: FSR 3.1 has no Linux library and RenHDrum
+// publishes no .so.
 static void libs_sync(void) {
-#ifdef _WIN32
     bool nv = g_gpu_n <= 0 || g_gpu_nvidia[gpu_index()];   // no list yet: the runtime still says when it cannot run
     const char *t = cfg_value("MKW_TEMPORAL"), *e = cfg_value("MKW_FG_ENGINE");
     bool fg = strcmp(cfg_value("MKW_FRAMEGEN"), "off") != 0;
     char want[64] = "";
     auto add = [&](const char *f) { snprintf(want + strlen(want), sizeof want - strlen(want), "%s%s", *want ? "," : "", f); };
     if (nv && !strcmp(t, "dlss")) add("dlss");
-    if (!strcmp(t, "fsr3")) add("fsr3");
     if (fg && nv && !strcmp(e, "dlss")) add("dlssg");
+#ifdef _WIN32
+    if (!strcmp(t, "fsr3")) add("fsr3");
     if (fg && !strcmp(e, "fsr3")) add("fsr3,fsr3fg");
     if (!strcmp(cfg_value("MKW_RENHDRUM"), "1")) add("renhdrum");
+#endif
     static char last[64];
     if (!strcmp(want, last)) return;
     snprintf(last, sizeof last, "%s", want);
     if (*want) libs_fetch_start(want);
-#endif
 }
 
 // engine_note, or what the download of feature (name: the engine's) is doing: its progress, its failure, or that the

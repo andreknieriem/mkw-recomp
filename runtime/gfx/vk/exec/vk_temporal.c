@@ -227,6 +227,23 @@ static int ngx_wanted(void) {
     return w;
 }
 
+#ifndef _WIN32
+// Where DLSS's model is looked for on Linux: [0] the game folder (cfg_game_dir: where the menu downloads it, as the
+// AppImage's own folder is read-only), [1] the program's folder (a model copied beside mkw by hand)
+static const char *const *ngx_dirs(void) {
+    static char game[PATH_MAX], exe[PATH_MAX];
+    static const char *dirs[2] = {game, exe};
+    if (!*exe) {
+        snprintf(game, sizeof game, "%s/", cfg_game_dir());
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        while (n > 0 && exe[n - 1] != '/') n--;
+        if (n > 0) exe[n] = 0;
+        else snprintf(exe, sizeof exe, "./");
+    }
+    return dirs;
+}
+#endif
+
 static int core_load(void) {
     if (N.tried) return N.loaded;
     N.tried = 1;
@@ -295,25 +312,25 @@ int vk_tmp_engine_usable(void) {
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return 1;
     rt_log("temporal: no %s: DLSS unavailable", path);
 #else
-    // libnvidia-ngx-dlss.so.<version> as NVIDIA ships it, or renamed without the version, next to mkw (where ngx_init
-    // points NGX), else the driver's own copy
-    char dir[PATH_MAX] = "";
-    ssize_t n = readlink("/proc/self/exe", dir, sizeof dir - 1);
-    while (n > 0 && dir[n - 1] != '/') n--;
-    dir[n > 0 ? n : 0] = 0;
-    DIR *d = opendir(n > 0 ? dir : ".");
-    for (struct dirent *e; d && (e = readdir(d));)
-        if (!strncmp(e->d_name, "libnvidia-ngx-dlss.so", 21) && (!e->d_name[21] || e->d_name[21] == '.')) {
-            closedir(d);
-            return 1;
-        }
-    if (d) closedir(d);
+    // libnvidia-ngx-dlss.so.<version> as NVIDIA ships it, or renamed without the version, in the game folder (where
+    // the menu downloads it: the AppImage's own folder is read-only) or next to mkw (both handed to NGX by ngx_init),
+    // else the driver's own copy
+    for (int k = 0; k < 2; k++) {
+        const char *dir = ngx_dirs()[k];
+        DIR *d = *dir ? opendir(dir) : NULL;
+        for (struct dirent *e; d && (e = readdir(d));)
+            if (!strncmp(e->d_name, "libnvidia-ngx-dlss.so", 21) && (!e->d_name[21] || e->d_name[21] == '.')) {
+                closedir(d);
+                return 1;
+            }
+        if (d) closedir(d);
+    }
     static const char *const sys[] = {"/usr/lib/libnvidia-ngx-dlss.so",
                                       "/usr/lib/x86_64-linux-gnu/libnvidia-ngx-dlss.so"};
     for (size_t i = 0; i < sizeof sys / sizeof *sys; i++)
         if (!access(sys[i], R_OK)) return 1;
-    rt_log("temporal: no libnvidia-ngx-dlss.so next to %smkw: DLSS unavailable (NVIDIA's DLSS repository, "
-           "lib/Linux_x86_64/rel)", dir);
+    rt_log("temporal: no libnvidia-ngx-dlss.so in %s or %s: DLSS unavailable (turning DLSS on in the menu downloads it; "
+           "NVIDIA's DLSS repository, lib/Linux_x86_64/rel)", ngx_dirs()[0], ngx_dirs()[1]);
 #endif
     return 0;
 }
@@ -457,24 +474,19 @@ static void ngx_init(void) {
     while (len && wdir[len - 1] != L'\\') len--;
     wdir[len] = 0;
 #else
-    char dir[PATH_MAX] = ".";
-    ssize_t dlen = readlink("/proc/self/exe", dir, sizeof dir - 1);
-    if (dlen > 0) {
-        dir[dlen] = 0;
-        while (dlen && dir[dlen - 1] != '/') dlen--;
-        dir[dlen] = 0;
-    }
-    static wchar_t wdir[PATH_MAX];
-    static const wchar_t *wpaths[1];
-    mbstowcs(wdir, dir, PATH_MAX - 1);
-    wdir[PATH_MAX - 1] = 0;
-    wpaths[0] = wdir;
+    // the game folder first (NGX's own data and the downloaded model), then the program's
+    static wchar_t wdir[PATH_MAX], wexe[PATH_MAX];
+    static const wchar_t *wpaths[2];
+    mbstowcs(wdir, ngx_dirs()[0], PATH_MAX - 1);
+    mbstowcs(wexe, ngx_dirs()[1], PATH_MAX - 1);
+    wdir[PATH_MAX - 1] = wexe[PATH_MAX - 1] = 0;
+    wpaths[0] = wdir, wpaths[1] = wexe;
 #endif
     const VkCtx *c = vk_ctx();
     static NgxCommonInfo ci;
     const char *lg = cfg_get("MKW_NGX_LOG");
 #ifndef _WIN32
-    ci.paths = wpaths, ci.npaths = 1;
+    ci.paths = wpaths, ci.npaths = 2;
 #endif
     ci.log = ngx_log, ci.min_level = 1, ci.other_sinks_off = 1;
     if (lg && atoi(lg) > 0) ngx_log_print = 1, ci.min_level = atoi(lg) > 1 ? 2 : 1, ci.other_sinks_off = 0;

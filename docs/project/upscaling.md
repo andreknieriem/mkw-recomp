@@ -17,14 +17,16 @@ run them; the game's own picture and pacing stay).
 | `fg_engine` | `flow`, `dlss`, `fsr3` | Who makes those frames: the port's optical flow, DLSS Frame Generation (RTX 40/50; `nvngx_dlssg.dll`; up to 4x on RTX 50) or FSR 3.1 frame generation (one generated frame, 2x; `amd_fidelityfx_framegeneration_vk.dll`). DLSS-G and FSR FG need `temporal` on: they use its depth and motion vectors. Live, but DLSS-G at the next start when the game started without DLSS |
 | `reflex` | `off`, `on`, `boost` | NVIDIA Reflex through `VK_NV_low_latency2`. Live once the game started with it on; from off, at the next start |
 
-On Linux, DLSS needs NVIDIA's proprietary driver (its `libnvidia-ngx.so.1`) and the DLSS model next to `mkw`:
+On Linux, DLSS needs NVIDIA's proprietary driver (its `libnvidia-ngx.so.1`) and the DLSS model,
 `libnvidia-ngx-dlss.so.<version>` from [NVIDIA's DLSS repository](https://github.com/NVIDIA/DLSS/tree/main/lib/Linux_x86_64/rel)
-(the file as it is, or renamed `libnvidia-ngx-dlss.so`), for instance into the Linux package's folder:
+(the file as it is, or renamed `libnvidia-ngx-dlss.so`), in the game folder (the one with `mkw.ini`) or next to `mkw`.
+Picking DLSS or DLSS frame generation in the launcher or the in-game menu downloads it into the game folder, as on
+Windows (below); by hand, for instance:
 
 ```sh
 url=$(curl -s https://api.github.com/repos/NVIDIA/DLSS/contents/lib/Linux_x86_64/rel |
       grep -oE 'https://raw\.githubusercontent\.com/[^"]+libnvidia-ngx-dlss\.so[^"]*' | head -n 1)
-curl -fL "$url" -o build/dist/linux/libnvidia-ngx-dlss.so
+curl -fL "$url" -o "<game folder>/libnvidia-ngx-dlss.so"
 ```
 
 With `resolution = 2160` (or a window taller than 1440 lines with `temporal` on), the upscaler writes the full output
@@ -34,7 +36,8 @@ The libraries are not in the package (NVIDIA's licence forbids shipping DLSS's f
 3.1 or their frame generation in the launcher or the in-game menu downloads them from NVIDIA's and AMD's official
 releases next to `mkw.exe` (`tools/prepare/libs.py`, the files and their sha256 in `libs.tsv`), and the option row
 shows the progress; they load at the next start. A file already there is kept, so a newer DLSS put there by hand
-stays. Only on Windows for now: the Linux build does not load DLSS or FSR yet.
+stays. On Linux only DLSS and DLSS frame generation, into the game folder (the AppImage's own folder is read-only):
+FSR 3.1 has no Linux library and runs only on Windows.
 
 ## With everything off
 
