@@ -432,6 +432,9 @@ void rt_boot(void);                                        // boot.c
 // the game's process for it (the saves are finished and the mods' on_exit ran before the call).
 int rt_from_start_screen(void);
 _Noreturn void rt_back_to_start(void);
+// Restart game (main.c): the game again in a new process, straight in, with the same arguments; called as
+// rt_back_to_start is. When that cannot start, the player is told and this one ends.
+_Noreturn void rt_restart_game(void);
 // Modes of mkw. main.c has run mem_init and parsed the paths; each mode calls ldr_load itself if it needs the
 // modules, registers its host functions, then seals (hostfn_seal, or implicitly at the first rt_call). Return the
 // process exit code.
