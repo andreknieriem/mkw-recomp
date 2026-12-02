@@ -6,3 +6,4 @@ AMD FSR 1 (`gfx/vk/device/vk_fsr.c`), built over AMD's headers in [../ffx/](../f
 |---|---|
 | `fsr_easu.comp` | Scales |
 | `fsr_rcas.comp` | Sharpens |
+| `present_fxaa.comp` | Edge anti-aliasing of the picture before the present scales it (`MKW_PRESENT_AA`, perf fork; `vk_fsr.c` `vk_aa_record`) |

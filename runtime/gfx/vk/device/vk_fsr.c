@@ -20,6 +20,7 @@
 #include "fsr_easu_spv.h"
 #include "fsr_rcas_spv.h"
 #include "host.h"
+#include "present_fxaa_spv.h"
 
 #define SLOTS 8
 
@@ -36,6 +37,13 @@ static struct {
     uint32_t w, h;                 // their size
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     int logged;
+    VkPipeline fxaa;               // MKW_PRESENT_AA (vk_aa_record): made at its first use
+    int fxaa_tried;
+    VkImage aimg;                  // its output, the crop's size
+    VmaAllocation aalloc;
+    VkImageView aview;
+    uint32_t aw, ah;
+    int alogged;
 } F;
 
 static VkPipeline make_pipeline(VkCtx *c, const uint32_t *code, size_t size) {
@@ -214,10 +222,103 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
     return 1;
 }
 
+// ---- MKW_PRESENT_AA (perf fork; default 0; 1 always; "players" with MKW_PRESENT_AA_PLAYERS, e.g. 0,1,0,0): edge
+// anti-aliasing of the game's picture (shaders/fsr/present_fxaa.comp) before the present scales it to the window. The
+// two-player race is drawn with neither the game's SMAA nor its upscale (vk_temporal.c MKW_TEMPORAL_SIZES, s192):
+// thin far objects step between one and two pixels. One compute pass over the crop and the scaling blit from it, in
+// place of the blit from the source. On the FSR 1 path's layout, sampler and push descriptors.
+static void free_aa_image(VkCtx *c) {
+    if (F.aview) vkDestroyImageView(c->device, F.aview, NULL);
+    if (F.aimg) vmaDestroyImage(c->vma, F.aimg, F.aalloc);
+    F.aview = VK_NULL_HANDLE, F.aimg = VK_NULL_HANDLE, F.aw = F.ah = 0;
+}
+
+static int ensure_aa_image(VkCtx *c, uint32_t w, uint32_t h) {
+    if (F.aimg && F.aw == w && F.ah == h) return 1;
+    vk_queue_lock();   // earlier presents may still read the old one (as ensure_images)
+    vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
+    free_aa_image(c);
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    if (vmaCreateImage(c->vma, &ci, &ai, &F.aimg, &F.aalloc, NULL) != VK_SUCCESS) {
+        F.aimg = VK_NULL_HANDLE;
+        return 0;
+    }
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = F.aimg,
+                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(c->device, &vi, NULL, &F.aview) != VK_SUCCESS) {
+        F.aview = VK_NULL_HANDLE;
+        free_aa_image(c);
+        return 0;
+    }
+    F.aw = w, F.ah = h;
+    return 1;
+}
+
+int vk_aa_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, int sw, int sh, const int crop[4],
+                 VkImage dst, int dx, int dy, uint32_t dw, uint32_t dh) {
+    static int mode = -1;
+    if (mode < 0) {
+        mode = rt_knob("PRESENT_AA", "0");
+        if (mode) rt_log("vk: edge anti-aliasing of the picture before the present scales it (MKW_PRESENT_AA%s)",
+                         mode >= 4 ? ", by the players" : "");
+    }
+    if (!mode || !RT_KNOB_ON(mode) || !fmt) return 0;
+    int cw = crop[2], ch = crop[3];
+    if (cw <= 0 || ch <= 0) return 0;
+    VkCtx *c = vk_ctx();
+    if (!F.tried) init(c);
+    if (!F.ok) return 0;
+    if (!F.fxaa && !F.fxaa_tried) {
+        F.fxaa_tried = 1;
+        F.fxaa = make_pipeline(c, present_fxaa_spv, sizeof present_fxaa_spv);
+        if (!F.fxaa) rt_log("vk: MKW_PRESENT_AA: its pipeline could not be created");
+    }
+    if (!F.fxaa || !ensure_aa_image(c, (uint32_t)cw, (uint32_t)ch)) return 0;
+    slot %= SLOTS;
+    if (F.src_view[slot]) vkDestroyImageView(c->device, F.src_view[slot], NULL);
+    VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = src,
+                                .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt,
+                                .components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                               VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_ONE},
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (vkCreateImageView(c->device, &vi, NULL, &F.src_view[slot]) != VK_SUCCESS) {
+        F.src_view[slot] = VK_NULL_HANDLE;
+        return 0;
+    }
+    if (!F.alogged) {
+        F.alogged = 1;
+        rt_log("vk: MKW_PRESENT_AA: %dx%d anti-aliased, then scaled to %ux%u", cw, ch, dw, dh);
+    }
+    const VkPipelineStageFlags2 CS = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, XF = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            VK_ACCESS_2_MEMORY_WRITE_BIT, CS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    barrier(cb, F.aimg, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, CS | XF, 0, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    float pc[8] = {(float)cw, (float)ch, (float)sw, (float)sh, (float)crop[0], (float)crop[1], 0.125f, 0.0312f};
+    bind_pass(cb, F.fxaa, F.src_view[slot], F.aview, pc);
+    vkCmdDispatch(cb, ((uint32_t)cw + 7) / 8, ((uint32_t)ch + 7) / 8, 1);
+    barrier(cb, F.aimg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, XF,
+            VK_ACCESS_2_TRANSFER_READ_BIT);
+    barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, 0, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffsets = {{0, 0, 0}, {cw, ch, 1}},
+                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                          .dstOffsets = {{dx, dy, 0}, {dx + (int)dw, dy + (int)dh, 1}}};
+    vkCmdBlitImage(cb, F.aimg, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                   VK_FILTER_LINEAR);
+    return 1;
+}
+
 void vk_fsr_release(void) {
     VkCtx *c = vk_ctx();
     if (!c || !F.tried) return;
     free_images(c);
+    free_aa_image(c);
+    if (F.fxaa) vkDestroyPipeline(c->device, F.fxaa, NULL);
     for (int i = 0; i < SLOTS; i++)
         if (F.src_view[i]) vkDestroyImageView(c->device, F.src_view[i], NULL);
     if (F.easu) vkDestroyPipeline(c->device, F.easu, NULL);

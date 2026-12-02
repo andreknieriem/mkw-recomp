@@ -1,0 +1,51 @@
+// Edge anti-aliasing of the game's picture on the present path (gfx/vk/device/vk_fsr.c vk_aa_record, MKW_PRESENT_AA):
+// the two-player race is drawn with neither the game's SMAA nor its upscale (vk_temporal.c MKW_TEMPORAL_SIZES, s192), so
+// its thin far objects step between one and two pixels from frame to frame. The well-known luma-edge filter of the
+// FXAA family (console variant): pixels whose 3x3 luma range is small are copied; on an edge, the direction comes from
+// the corner lumas and two or four taps along it are averaged, the wider pair only when it stays inside the local range.
+// Reads the crop of the source through a linear sampler, writes an RGBA16F image of the crop's size.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+
+layout(push_constant) uniform Params {
+    vec4 size;   // crop width, crop height, source width, source height
+    vec4 crop;   // crop x, crop y, edge threshold (relative), edge threshold (absolute minimum)
+} pc;
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(pc.size.x) || p.y >= int(pc.size.y)) return;
+    vec2 inv = 1.0 / pc.size.zw;
+    vec2 uv = (vec2(p) + pc.crop.xy + 0.5) * inv;
+    vec3 m = textureLod(src, uv, 0.0).rgb;
+    float lm = luma(m);
+    float ln = luma(textureLodOffset(src, uv, 0.0, ivec2(0, -1)).rgb);
+    float ls = luma(textureLodOffset(src, uv, 0.0, ivec2(0, 1)).rgb);
+    float le = luma(textureLodOffset(src, uv, 0.0, ivec2(1, 0)).rgb);
+    float lw = luma(textureLodOffset(src, uv, 0.0, ivec2(-1, 0)).rgb);
+    float lnw = luma(textureLodOffset(src, uv, 0.0, ivec2(-1, -1)).rgb);
+    float lne = luma(textureLodOffset(src, uv, 0.0, ivec2(1, -1)).rgb);
+    float lsw = luma(textureLodOffset(src, uv, 0.0, ivec2(-1, 1)).rgb);
+    float lse = luma(textureLodOffset(src, uv, 0.0, ivec2(1, 1)).rgb);
+    float lo = min(lm, min(min(ln, ls), min(le, lw)));
+    float hi = max(lm, max(max(ln, ls), max(le, lw)));
+    if (hi - lo < max(pc.crop.w, hi * pc.crop.z)) {   // no edge: the pixel as it is
+        imageStore(dst, p, vec4(m, 1.0));
+        return;
+    }
+    vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+    float reduce = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * rcp, vec2(-8.0), vec2(8.0)) * inv;
+    vec3 a = 0.5 * (textureLod(src, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb +
+                    textureLod(src, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    vec3 b = a * 0.5 + 0.25 * (textureLod(src, uv - dir * 0.5, 0.0).rgb + textureLod(src, uv + dir * 0.5, 0.0).rgb);
+    float lb = luma(b);
+    imageStore(dst, p, vec4((lb < lo || lb > hi) ? a : b, 1.0));
+}
