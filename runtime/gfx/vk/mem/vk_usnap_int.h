@@ -24,6 +24,7 @@ typedef struct UsnapTake UsnapTake;
 UsnapTake *usnap_take_pop(const uint64_t *handles, int n);   // the replay thread: the one vk_usnap_take_use set; NULL none
 const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi);   // NULL: not taken
 void usnap_take_free(UsnapTake *t);
+UsnapTake *usnap_take_resolve(UsnapTake *t);   // MKW_USNAP_TAKE_PROMISE: a promise's take once kept (waits), else t
 // MKW_USNAP_COL_FROM_TAKE: the chain's merged ranges appended to v (each take's sorted); 0: none (not a take)
 int usnap_take_ranges(const UsnapTake *t, RngVec *v);
 void usnap_take_cmp_extra(const UsnapTake *t);   // MKW_USNAP_CMP_X: storage and vertex ranges rewritten since the submit

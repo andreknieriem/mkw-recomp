@@ -304,6 +304,8 @@ void vk_usnap_take_note(const uint64_t *handles, int n);   // perf fork, MKW_USN
 void *vk_usnap_take(const uint64_t *handles, int n);  // MKW_USNAP_AT_SUBMIT (vk_usnap_take.c), on the submitting thread:
                                                       // the copy, which travels with the submission (NULL none)
 void vk_usnap_take_use(void *take);                   // the replay thread, before recording: the next one to begin
+void *vk_usnap_take_promise(const uint64_t *handles, int n);   // MKW_USNAP_TAKE_PROMISE: a held submission's take to come; NULL none
+void vk_usnap_take_keep(void *promise, void *take);            // the promise kept with the take (vk_usnap_take's)
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence);
 int vk_usnap_nohead_on(void);
 int vk_sub_has_work(const uint64_t *handles, int n);

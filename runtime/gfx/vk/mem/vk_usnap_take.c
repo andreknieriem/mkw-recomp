@@ -41,7 +41,53 @@ struct UsnapTake {
     uint64_t *off; // where each range's bytes start in bytes
     int nrng;
     uint8_t *bytes;
+    // MKW_USNAP_TAKE_PROMISE: a promise of a held submission's take (vk_usnap_take_promise): h0 and n as the take's,
+    // the take itself in fut_take once fut_ready (vk_usnap_take_keep)
+    int fut, fut_ready;
+    UsnapTake *fut_take;
 };
+
+static int mode(void);
+static PlatMutex fut_lock = PLAT_MUTEX_INIT;
+static PlatCond fut_cv = PLAT_COND_INIT;
+
+// MKW_USNAP_TAKE_PROMISE (perf fork; default 0, 1 on): a held submission (nvn_qorder.c) became ready only after
+// the queue order's thread had taken its uniform blocks, ~1.9 ms of a four-player race's big submission (hf0-hf1,
+// s248, 03/12/2026) the replay thread spent in held_wait. With a promise it is handed over at once and the take follows;
+// the recording needs it only where its uniform snapshot is made ("vk usnap", MKW_USNAP_TAKE_ASYNC, or the first
+// binding), and does the mirror's start, the prescan and the slot checks meanwhile. The submitting thread still takes
+// the bytes before it returns to the game, so they are the same bytes. Off by default: the take itself got slower beside
+// the recording (2.27 -> 2.86 ms median), and submit to recording start -2 ms came back as recording +2 ms (s249 against
+// s248, 4 players, 30 fps): within the runs' spread. NULL: no promise (take as before).
+void *vk_usnap_take_promise(const uint64_t *handles, int n) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("USNAP_TAKE_PROMISE", "0");
+    int m = mode();
+    if (!RT_KNOB_ON(on) || !m || !RT_KNOB_ON(m) || n <= 0) return NULL;
+    UsnapTake *f = calloc(1, sizeof *f);
+    if (!f) rt_fatal("vk_usnap: out of memory (take promise)");
+    f->fut = 1, f->h0 = handles[0], f->n = n;
+    return f;
+}
+
+void vk_usnap_take_keep(void *promise, void *take) {
+    UsnapTake *f = promise;
+    plat_mutex_lock(&fut_lock);
+    f->fut_take = take, f->fut_ready = 1;
+    plat_cond_broadcast(&fut_cv);
+    plat_mutex_unlock(&fut_lock);
+}
+
+// The take of a promise once kept (waits for it; the promise is freed), any other take as it is.
+UsnapTake *usnap_take_resolve(UsnapTake *t) {
+    if (!t || !t->fut) return t;
+    plat_mutex_lock(&fut_lock);
+    while (!t->fut_ready) plat_cond_wait(&fut_cv, &fut_lock);
+    plat_mutex_unlock(&fut_lock);
+    UsnapTake *r = t->fut_take;
+    free(t);
+    return r;
+}
 
 static _Thread_local UsnapTake *pending;   // vk_usnap_take_use: the replay thread's next submission's take
 static int x_vbuf;   // MKW_USNAP_CMP_X=2: vertex buffers too (none changed in a 2-player race)
@@ -415,6 +461,7 @@ const uint8_t *usnap_take_bytes(const UsnapTake *t, uint64_t lo, uint64_t hi) { 
 }
 
 void usnap_take_free(UsnapTake *t) {
+    t = usnap_take_resolve(t);   // a promise: once kept, its take
     while (t) {
         UsnapTake *next = t->next;
         if (t->cap) buf_put(t->bytes, t->cap);

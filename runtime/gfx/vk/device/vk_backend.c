@@ -533,11 +533,14 @@ void vk_present_drain_due(void) {
 }
 
 static uint64_t submit_sync(const uint64_t *handles, int n) {
+    simtrace("ss0", 0, 0, 0);   // MKW_SIMTRACE (perf fork): the replay's submit begins (after held_wait)
     vk_sync_start();
     // late only behind a job with a marker: a job without one runs vk_sync_submit itself, which needs sub_lock (s104)
     if (present_late_on() && last_job_marker) present_due = 1;
     else vk_present_drain();
+    simtrace("ss1", 0, 0, 0);   // past the present drain
     vk_texture_new_submit();
+    simtrace("ss2", 0, 0, 0);   // past the texture epoch (tex lock, tex_pressure)
     uint64_t f = vk_sync_submit(handles, n);
     vk_present_drain_due();   // a submission that never reached the queue lock below (none should)
     return f;
@@ -800,6 +803,7 @@ static void replay_main(void *arg) {
             free(it.held);
         }
         if (it.kind == RI_SUBMIT) {
+            simtrace("ri", it.value, it.held ? 1 : 0, 0);   // MKW_SIMTRACE (perf fork): the replay takes a submit item
             if (delay_ns) plat_wait_ns(delay_ns);
             __atomic_store_n(&vk_replay_submit, it.submit_no, __ATOMIC_RELAXED);   // shadow syncs apply captures up to it
             vk_tl_replay(it.value, 0);
@@ -815,10 +819,12 @@ static void replay_main(void *arg) {
                          (unsigned long long)it.value);
             free(it.h);
         } else if (it.kind == RI_RELEASE) {
+            simtrace("rr", 0, 0, 0);   // MKW_SIMTRACE (perf fork): a texture release item
             vk_present_drain();
             vk_texture_release(it.tex);
             free((void *)it.tex);
         } else if (it.kind == RI_TEXREG) {
+            simtrace("rt", (uint64_t)it.id, 0, 0);   // MKW_SIMTRACE (perf fork): a texture registration item
             vk_texture_register(it.id, it.tex, it.reg);
             free((void *)it.tex), free(it.reg);
         } else if (it.kind == RI_SAMPREG) {
@@ -1125,6 +1131,16 @@ static void vk_be_held_fill(void *slot, const uint64_t *handles, int n) {
     if (n > 0 && !c) rt_fatal("vk: out of memory (replay queue)");
     if (n > 0) memcpy(c, handles, sizeof *c * (size_t)n);
     simtrace("hf0", (uint64_t)n, 0, 0);   // MKW_SIMTRACE (perf fork): the queue order fills a held submission
+    void *prom = vk_usnap_take_promise(handles, n);   // MKW_USNAP_TAKE_PROMISE: ready now, its take below
+    if (prom) {
+        plat_mutex_lock(&rl);
+        h->h = c, h->n = n, h->submit_no = nvn_submit_count(), h->take = prom, h->ready = 1;
+        plat_cond_broadcast(&rcv);
+        plat_mutex_unlock(&rl);
+        vk_usnap_take_keep(prom, vk_usnap_take(handles, n));   // its ops are final now (the queue order filled them in)
+        simtrace("hf1", (uint64_t)n, 1, 0);
+        return;
+    }
     void *take = vk_usnap_take(handles, n);   // its ops are final now (the queue order filled them in)
     simtrace("hf1", (uint64_t)n, 0, 0);
     plat_mutex_lock(&rl);

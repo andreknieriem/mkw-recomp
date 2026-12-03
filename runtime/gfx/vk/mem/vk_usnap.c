@@ -473,7 +473,7 @@ static void p2_main(void *arg) {
     for (;;) {
         while (P2.state != 1) plat_cond_wait(&P2.cv, &P2.lock);
         plat_mutex_unlock(&P2.lock);
-        UsnapTake *take = P2.take;
+        UsnapTake *take = usnap_take_resolve(P2.take);   // MKW_USNAP_TAKE_PROMISE: waits for the submitting thread
         P2.take = NULL;
         int ok = snap_full(P2.handles, P2.n, P2.fence, take);
         plat_mutex_lock(&P2.lock);
@@ -614,7 +614,7 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         plat_mutex_unlock(&P2.lock);
         return;
     }
-    U.on = snap_full(handles, n, fence, take);
+    U.on = snap_full(handles, n, fence, usnap_take_resolve(take));
 }
 
 // The whole snapshot into U (the replay thread, or "vk usnap" while the head records from H). 1: made.
