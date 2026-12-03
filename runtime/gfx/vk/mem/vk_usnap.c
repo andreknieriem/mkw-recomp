@@ -431,6 +431,7 @@ static struct {
     const uint64_t *handles;
     int n;
     uint64_t fence;
+    UsnapTake *take;   // MKW_USNAP_TAKE_ASYNC: the submit's take, which snap_full uses and frees
 } P2 = {.lock = PLAT_MUTEX_INIT};
 typedef struct { uint64_t addr, n, pos; } Pend;
 static Pend *pend;
@@ -472,7 +473,9 @@ static void p2_main(void *arg) {
     for (;;) {
         while (P2.state != 1) plat_cond_wait(&P2.cv, &P2.lock);
         plat_mutex_unlock(&P2.lock);
-        int ok = snap_full(P2.handles, P2.n, P2.fence, NULL);
+        UsnapTake *take = P2.take;
+        P2.take = NULL;
+        int ok = snap_full(P2.handles, P2.n, P2.fence, take);
         plat_mutex_lock(&P2.lock);
         P2.ok = ok;
         __atomic_store_n(&P2.state, 2, __ATOMIC_RELEASE);
@@ -585,6 +588,28 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
         simtrace("ub", fence, 1, 0);   // MKW_SIMTRACE: the first batch is made (b 1)
         plat_mutex_lock(&P2.lock);
         P2.handles = handles, P2.n = n, P2.fence = fence, P2.state = 1;
+        plat_cond_broadcast(&P2.cv);
+        plat_mutex_unlock(&P2.lock);
+        return;
+    }
+    // MKW_USNAP_TAKE_ASYNC (perf fork; default 1, 0 as before): with the submit's take, the whole snapshot (ranges from
+    // the take, merge, copy) is made on "vk usnap" while this thread does the mirror's start, the prescan, the slot
+    // checks and the walk; the chunks meet it at job_start (vk_exec_par.c) and a serial replay at its first binding
+    // (vk_usnap_find). No first batch: H stays empty, so the first lookup waits for the whole one. Done here, it held
+    // the replay of a four-player race's big submission ~1.1 ms before anything else (s236, 03/12/2026).
+    static int async_take = -1;
+    if (async_take < 0) async_take = rt_knob("USNAP_TAKE_ASYNC", "1");
+    if (take && RT_KNOB_ON(async_take) && !(vk_spec_mode() || vk_spec_census_on() || vk_usnap_host_wanted) &&
+        !usnap_take_compare()) {
+        if (!P2.started) {
+            plat_cond_init(&P2.cv);
+            if (!plat_thread_spawn(p2_main, NULL, "vk usnap", 0)) rt_fatal("vk: cannot start the uniform snapshot thread");
+            P2.started = 1;
+        }
+        H.nreg = 0;
+        U.nreg = 0, split_now = 1, U.on = 1, U.host_on = 0;
+        plat_mutex_lock(&P2.lock);
+        P2.handles = handles, P2.n = n, P2.fence = fence, P2.take = take, P2.state = 1;
         plat_cond_broadcast(&P2.cv);
         plat_mutex_unlock(&P2.lock);
         return;

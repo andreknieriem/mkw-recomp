@@ -265,6 +265,7 @@ int vk_exec_queue_swap(VkExecQueues *t, VkExec *ex, uint64_t id);
 // serially itself (a serial head that the rest of the submission did not follow in chunks); 0: walk as usual. diag: a
 // diagnosis that times ops or passes is on (chunks stay off). vk_exec_par_log: the perf line (MKW_TRACE=perf).
 int vk_exec_par(VkExec *ex, const uint64_t *handles, int n, int diag);
+extern uint64_t vk_exec_par_walk_last;   // MKW_SUBMIT_DATA: the last chunked submission's walk (prescan and slot checks too)
 // MKW_REPLAY_PAR_DRAW_TIMES (vk_exec_dstat.c): a chunk thread's MKW_TRACE=draw stage times, added when its chunk
 // ends, and their report
 void vk_exec_draw_timing_chunk(void);

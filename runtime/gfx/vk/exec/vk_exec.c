@@ -819,7 +819,9 @@ void vk_exec_present_note(uint64_t frame) {
 #define SD_BIG 1000
 uint64_t vk_exec_sd_fresh_ns;   // make_fresh_snap's time on every thread, while MKW_SUBMIT_DATA is on
 int vk_exec_sd_on = -1;
-static uint64_t sd_n, sd_wall, sd_begin, sd_end, sd_sys, sd_fresh0;
+static uint64_t sd_n, sd_wall, sd_begin, sd_end, sd_sys, sd_fresh0, sd_ub, sd_walk;
+
+static uint64_t sd_ub_last, sd_walk_last;   // MKW_SUBMIT_DATA: this submission's uniform snapshot start, walk
 
 static uint64_t thread_sys_ns(void) {
 #ifdef __linux__
@@ -834,10 +836,11 @@ static void sd_log(void) {
     uint64_t fr = __atomic_load_n(&vk_exec_sd_fresh_ns, __ATOMIC_RELAXED);
     rt_log("perf: big submissions' replay (MKW_SUBMIT_DATA) over %llu: %.2f ms each on the replay thread; of it at the "
            "data of the submit: start (mirror, uniform snapshot) %.2f, end (mirror back, snapshot end) %.2f, kernel time "
-           "%.2f; the rest (walk, translation, plan, chunk waits) %.2f; texture checks on all threads %.2f",
+           "%.2f; the rest (walk, translation, plan, chunk waits) %.2f; texture checks on all threads %.2f; of the start the uniform "
+           "snapshot %.2f; prescan, slot checks and walk %.2f",
            (unsigned long long)sd_n, (double)sd_wall / k, (double)sd_begin / k, (double)sd_end / k, (double)sd_sys / k,
-           (double)(sd_wall - sd_begin - sd_end - (sd_sys < sd_wall ? sd_sys : 0)) / k, (double)(fr - sd_fresh0) / k);
-    sd_n = sd_wall = sd_begin = sd_end = sd_sys = 0, sd_fresh0 = fr;
+           (double)(sd_wall - sd_begin - sd_end - (sd_sys < sd_wall ? sd_sys : 0)) / k, (double)(fr - sd_fresh0) / k, (double)sd_ub / k, (double)sd_walk / k);
+    sd_n = sd_wall = sd_begin = sd_end = sd_sys = sd_ub = sd_walk = 0, sd_fresh0 = fr;
 }
 
 int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t fence) {
@@ -871,8 +874,15 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (sd_t0) sd_b = kern_now_ns();
     if (n) {
         int work = vk_sub_has_work(handles, n);
-        if (vk_usnap_nohead_on()) vk_usnap_begin(handles, n, fence), simtrace("ub", fence, 0, 0), vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0);
-        else vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0), vk_usnap_begin(handles, n, fence), simtrace("ub", fence, 0, 0);
+        uint64_t u0 = sd_t0 ? kern_now_ns() : 0, ud = 0;
+        if (vk_usnap_nohead_on()) vk_usnap_begin(handles, n, fence), ud = sd_t0 ? kern_now_ns() - u0 : 0, simtrace("ub", fence, 0, 0), vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0);
+        else {
+            vk_mem_mirror_begin_sub(work), simtrace("m0", fence, 0, 0);
+            if (sd_t0) u0 = kern_now_ns();
+            vk_usnap_begin(handles, n, fence), simtrace("ub", fence, 0, 0);
+            if (sd_t0) ud = kern_now_ns() - u0;
+        }
+        sd_ub_last = ud;
     }
     if (sd_t0) sd_b = kern_now_ns() - sd_b;
     if (pt_on < 0) pt_on = vk_pt_on();
@@ -885,6 +895,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     if (spec) spec_skipped++, vk_exec_frame.draws_seen += spec_draws[n];
     int diag = (op_timing > 0 && !par_draw_times()) || pt_on > 0;   // (kept serial)
     int par = n && !spec ? vk_exec_par(ex, handles, n, diag) : spec ? 2 : 0;   // 2: MKW_SPEC_CEIL, not walked
+    if (sd_t0) sd_walk_last = par == 1 ? vk_exec_par_walk_last : 0;
     if (par == 1) part_start = ex->recorded;   // chunks submitted
     else if (!par)
         for (int i = 0; i < n; i++) walk(ex, nvn_op_first(handles[i]), 0);
@@ -914,6 +925,7 @@ int vk_exec_record(VkCommandBuffer cb, const uint64_t *handles, int n, uint64_t 
     }
     if (sd_t0 && vk_exec_frame.draws_seen - sld > SD_BIG) {
         sd_n++, sd_wall += kern_now_ns() - sd_t0, sd_begin += sd_b, sd_end += sd_e, sd_sys += thread_sys_ns() - sd_s0;
+        sd_ub += sd_ub_last, sd_walk += sd_walk_last;
         if (sd_n == 240) sd_log();
     }
     if (n && seqwatch_probe()) {
