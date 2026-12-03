@@ -23,6 +23,7 @@
 #include "hud_layouts.h"
 #include "host.h"
 #include "version.h"
+#include "vk.h"
 
 #define OUTPUT_SIZE 0xfd0   // patch page offset of the output size (recomp/patches-mkw.txt, set output)
 #define OUTPUT_SCENE_SCALE 0.65   // the docked scene renders at this share of For3D (sdk/fs/romfs_res.c SCENE_SCALE)
@@ -41,6 +42,7 @@
 #define DISPLAY_SET_HOST 0xf00   // patch page offset of host_display_set (set display, 1.8.0)
 #define LOGIC_HZ_HOST 0xde0      // patch page offset of host_logic_step (set logichz)
 #define LOGIC_IV_HOST 0xdd0      // patch page offset of host_logic_copy (set logichz)
+#define MOTION_BUDGET_HOST 0xd10 // below graphchk_edge.c's last host, at 0xd20 (1.8.0 motion bake)
 #define PANE_MATRIX_HOST 0xdf0   // patch page offset of host_pane_matrix (set aspect), below race_scene.c's
                                  // 0xe00-0xef0: race_scene.c, one per node (RT_RACE_HOST)
 // The guest functions the sets call or recognise, per game version (version.h; 1.0.0: main+0x233358 RenderBuffer
@@ -55,6 +57,20 @@
 #define GUEST_EXPHEAP_CREATE rt_main_addr(rt_version()->expheap_create)
 #define GUEST_RANDOM_CTOR_LR rt_main_addr(rt_version()->random_ctor_lr)
 #define GUEST_RANDOM_CTOR2_LR rt_main_addr(rt_version()->random_ctor2_lr)
+
+// Each pose occupies one 3x4 float matrix per bone in workgroup memory. On a 32 KiB device the
+// original 48 KiB batches let different lanes overwrite one another's matrices (including the
+// collision poses). Round down to whole poses so ceil(total bytes / budget) allocates enough
+// batch records for the floor(budget / pose bytes) poses the game puts in each dispatch.
+static void host_motion_budget(Cpu *c) {
+    uint32_t pose = LD16(c->x[19] + 0x18) * 48u;
+    uint32_t limit = vk_compute_shared_limit();
+    float budget = 49152.0f;
+    if (limit < 49152 && pose)
+        budget = (float)(pose > limit ? pose : limit / pose * pose);
+    c->v[1] = 0;
+    memcpy(&c->v[1], &budget, sizeof budget);
+}
 
 // The shadow set: MKW_SHADOW_SIZE (Graphics tab) in place of the cascaded shadow map size the game picks (3072 docked,
 // 2048 handheld). Only a square buffer of 512 or more is resized: what the site's caller (main+0x22d45c) creates.
@@ -1293,6 +1309,8 @@ void rt_patches_init(void) {
         const char *e = cfg_get(s->env);
         // a set with a row in the settings table takes its default from there; the generated default serves the rest
         g->patch_on[i] = (uint8_t)(cfg_meta(s->env) ? cfg_bool(s->env) : e && *e ? strcmp(e, "0") != 0 : s->on);
+        if (!strcmp(s->name, "motionbatch") && (!e || !*e))
+            g->patch_on[i] = vk_compute_shared_limit() < 49152;
         n += (size_t)snprintf(list + n, sizeof list - n, "%s%s %s", i ? ", " : "", s->name, g->patch_on[i] ? "on" : "off");
         if (n >= sizeof list) n = sizeof list - 1;
     }
@@ -1350,6 +1368,7 @@ void rt_patch_hosts(void) {
     if (g->npatch_sets) rt_register_host(g->patch_page + PANE_MATRIX_HOST, host_pane_matrix);
     if (g->npatch_sets) rt_register_host(g->patch_page + LOGIC_HZ_HOST, host_logic_step);
     if (g->npatch_sets) rt_register_host(g->patch_page + LOGIC_IV_HOST, host_logic_copy);
+    if (g->npatch_sets) rt_register_host(g->patch_page + MOTION_BUDGET_HOST, host_motion_budget);
     if (g->npatch_sets) frame_rate_host(g->patch_page);
     if (g->npatch_sets) race_scene_host(g->patch_page);
     if (g->npatch_sets) graphchk_hosts(g->patch_page);

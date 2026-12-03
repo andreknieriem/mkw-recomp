@@ -369,6 +369,8 @@ uint64_t vk_merge_back_probe(int runs, int cw, uint64_t addr, uint64_t size, con
                              uint64_t *gpu);   // --probe-merge: one write-back by either implementation (vk_mem_merge.c)
 int vk_mem_mirror_probe(uint64_t addr);   // --probe-vkexec: the pool at addr gets its mirror as on a first buffer use;
                                           // 1 when it has one
+void vk_mem_mirror_queries(uint64_t *pre, uint64_t *sync);   // --probe-vkexec: pre-snap and sync queries since the start
+void vk_mem_ww_volatile_stats(uint64_t *peeks, uint64_t *cont, uint64_t *promoted, uint64_t *now);   // --probe-vkexec
 void vk_mem_class_log(const VkPhysicalDeviceProperties *p, const VkPhysicalDeviceMemoryProperties *m);   // once
 void vk_mem_census(uint64_t frame);               // at each present: pool census and traffic, logged at frame 1800 and,
                                                   // with MKW_TRACE=perf, every 1800 frames
@@ -859,6 +861,7 @@ void vk_pipeline_async_busy(unsigned *inflight, int *building);
 // every program pair of the game copy (pipeline-pairs.bin, vk_pipe_pairs.c).
 void vk_pipeline_prewarm(void);
 VkPipeline vk_pipeline_compute(const GfxShader *cs, const VkPipeInfo **info);
+uint32_t vk_compute_shared_limit(void);   // usable workgroup bytes, including MKW_VK_SHARED_LIMIT
 // The same with the program's FIRST_STORE set (gfx_shader_first_store): 1 only the first invocation's stores, 2 all
 // but them; same layout as vk_pipeline_compute's
 VkPipeline vk_pipeline_compute_first(const GfxShader *cs, uint32_t first, const VkPipeInfo **info);

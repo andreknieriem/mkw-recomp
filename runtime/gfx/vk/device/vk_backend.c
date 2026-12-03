@@ -634,11 +634,22 @@ static void helpers_place(uint64_t mask) {
         if (h[i]) plat_thread_affinity(h[i], mask);
 }
 
+// MKW_REPLAY_L3 (default 1 on a CPU whose replay core's L3 cache holds 4 cores or more, with 4 or more outside it; 0;
+// "ab"; with MKW_REPLAY_CORE): the recording on the cores that share the replay thread's L3, the rest of the process on
+// the others. One chunk thread alone on each core of that L3 but the replay's, and one more on the replay core's other
+// processor (MKW_REPLAY_L3_SIBLING, default 1; 0: none there): the chunk threads beyond those take no chunk. Without it
+// the chunk threads run wherever the system puts them, among the game's threads: they share cores with them, and what
+// they read (the submission's ops, the uniform snapshot) and write moves between the L3s (#600: 37-43k cycles a draw
+// on the chunk threads outside the replay's L3, 25-31k inside it). Ryzen 7 3700X (two L3s of 4 cores), Windows, a
+// Grand Prix at a fixed 60, in-run A/Bs and their inverted twins: four players -3.57 ms a frame (-3.60, -3.53: 44.7 ->
+// 41.2; l3-s4-ab, l3-s4-abi), one player -1.48 (-1.35, -1.61: 20.3 -> 18.8; l3-gp-ab, l3-gp-abi; 02/12/2026); the
+// chunk threads' work in a four-player frame 103 -> 58 ms (q6, q7: separate runs, 01/12/2026). Measured on that CPU
+// only. With 3 cores to an L3 (a 6-core Zen to Zen 2) the game would keep 3 cores: the default asks for 4 on each
+// side. Two chips of 6 or 8 cores (a 12- or 16-core Zen 3 or later) meet that, unmeasured.
 static void replay_core(void) {
-    static int mode = -1, fmode = 0, smode = 0, applied = 0, placed = 0, c = -1;
-    static uint64_t all, own, fast;
+    static int mode = -1, fmode = 0, smode = 0, lmode = 0, lsib = 1, applied = 0, placed = 0, c = -1, nchunk = -1;
+    static uint64_t all, own, fast, first, l3;
     if (mode < 0) {
-        uint64_t first;
         int cores = plat_cpu_cores(&all, &first);
         mode = rt_knob("REPLAY_CORE", cores >= 6 && __builtin_popcountll(all) > cores ? "1" : "0");
         fast = plat_cpu_fast() & all;
@@ -657,6 +668,14 @@ static void replay_core(void) {
             rt_log("vk: the replay thread alone on processor %d (the last of %d %s cores), the others off its core%s "
                    "(MKW_REPLAY_CORE)", c, __builtin_popcountll(pick), pick == first ? "physical" : "fastest",
                    mode == 2 ? " in the B blocks" : "");
+            l3 = plat_cpu_l3_of(c) & all;
+            int in = __builtin_popcountll(l3 & first), out = __builtin_popcountll(all & ~l3 & first);
+            lmode = rt_knob("REPLAY_L3", l3 && l3 != all && in >= 4 && out >= 4 ? "1" : "0");
+            if (lmode && (!l3 || l3 == all)) lmode = 0;   // one L3: nothing to keep apart
+            lsib = rt_knob("REPLAY_L3_SIBLING", "1") != 0;
+            if (lmode)
+                rt_log("vk: the recording on the %d cores of the replay thread's L3 (%#llx), the rest of the process on "
+                       "the other %d%s (MKW_REPLAY_L3)", in, (unsigned long long)l3, out, lmode == 2 ? ", in the B blocks" : "");
             smode = rt_knob("SUBMIT_APART", "1");
             rt_log("vk: vk submit and vk present %s (MKW_SUBMIT_APART)",
                    smode == 2 ? "with the frame's threads in the B blocks, on the replay's processor in the A blocks"
@@ -682,9 +701,26 @@ static void replay_core(void) {
         }
     }
     int on = RT_KNOB_ON(mode), fon = fmode ? RT_KNOB_ON(fmode) : 0, son = smode ? RT_KNOB_ON(smode) : 0,
-        state = on | fon << 1 | son << 2, helpers = !!vk_sync_submit_thread() + !!present_thread;
-    if (state == applied && helpers == placed) return;
-    uint64_t base = fon ? fast : all, others = on ? base & ~plat_cpu_core_of(c) : base;
+        lon = on && lmode && RT_KNOB_ON(lmode), state = on | fon << 1 | son << 2 | lon << 3,
+        helpers = !!vk_sync_submit_thread() + !!present_thread, nt = vk_exec_par_threads();
+    if (state == applied && helpers == placed && nt == nchunk) return;
+    uint64_t base = fon ? fast : all, others = !on ? base : lon ? base & ~l3 : base & ~plat_cpu_core_of(c);
+    if (state != applied || nt != nchunk) {
+        uint64_t masks[17] = {0};
+        int active = 0;
+        if (nt > 16) nt = 16;
+        if (lon) {
+            uint64_t left = l3 & base & first & ~plat_cpu_core_of(c), sib = plat_cpu_core_of(c) & base & ~own;
+            while (left && active < nt) {   // from the last core down, next to the replay's
+                int p = 63 - __builtin_clzll(left);
+                masks[++active] = 1ull << p, left &= ~(1ull << p);
+            }
+            if (lsib && sib && active < nt) masks[++active] = sib & -sib;
+        }
+        for (int t = active + 1; t <= nt; t++) masks[t] = others;
+        vk_exec_par_place(masks, nt, lon ? active : 0);
+        nchunk = nt;
+    }
     if (state != applied) {
         plat_process_affinity(others);
         if (!plat_thread_affinity(NULL, on ? own : base) && on) {

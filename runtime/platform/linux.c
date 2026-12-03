@@ -163,6 +163,27 @@ uint64_t plat_cpu_core_of(int cpu) {
     return m | 1ull << cpu;
 }
 
+// cache/index3/shared_cpu_list: "0-3,8-11".
+uint64_t plat_cpu_l3_of(int cpu) {
+    cpu_set_t set;
+    uint64_t all = 0, mask = 0;
+    if (cpu < 0 || cpu > 63 || sched_getaffinity(0, sizeof set, &set)) return 0;
+    for (int i = 0; i < 64; i++)
+        if (CPU_ISSET(i, &set)) all |= 1ull << i;
+    char path[96], line[256];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", cpu);
+    FILE *f = fopen(path, "r");
+    if (f && fgets(line, sizeof line, f))
+        for (char *s = line; *s >= '0' && *s <= '9';) {
+            long a = strtol(s, &s, 10), b = a;
+            if (*s == '-') b = strtol(s + 1, &s, 10);
+            for (long i = a; i <= b && i < 64; i++) mask |= 1ull << i;
+            if (*s == ',') s++;
+        }
+    if (f) fclose(f);
+    return mask & all ? mask & all : all;
+}
+
 // cpufreq's cpuinfo_max_freq per processor: on an i7-14700F 5300-5400 MHz on the performance cores and 4200 on the
 // efficiency cores. Those within 10 % of the highest count as fast: AMD's cores of one kind differ by a few percent
 // (preferred cores), its Zen 5c cores by a third.

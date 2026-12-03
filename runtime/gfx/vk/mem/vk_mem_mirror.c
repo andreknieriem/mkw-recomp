@@ -41,6 +41,7 @@ enum { MR_BUDGET, MR_UNTRACKED, MR_OVERLAP, MR_ALLOC, MR_N };
 int vk_mirror_on;
 int mirror_verify;
 int mirror_gap = 2;             // pre-snap: hot pools at most this many 2 MiB regions apart share one query
+int presnap_period_mode = 1;    // MKW_PRESNAP_PERIOD (default 1; "ab"): the pre-snap by each pool's own sync period
 int mirror_cpu_gen = 1;         // MKW_MIRROR_CPU_GEN (default 1; "ab"): sync by the CPU stamps only (vk_mem_gen.c)
 static int mirror_keep_acc = -1;   // MKW_MIRROR_KEEP_ACC (default 0; "ab"): pre-snap keeps the last submission with mirror syncs across 0-draw submits
 static int mirror_par_sync = -1;   // MKW_MIRROR_PAR_SYNC (default 0; "ab"): per-pool striped sync lock instead of global use_lock
@@ -86,6 +87,7 @@ typedef struct {
     uint64_t presnap_queries, sync_queries, presnap_t, sync_t, prologues, presnap_bytes, reup_bytes, gpu_kept_bytes;
 } MirrorAcc;
 static MirrorAcc mrep;                 // replay: this submission
+static uint64_t presnap_q_tot, sync_q_tot;   // gen_lock: queries since the start (vk_mem_mirror_queries)
 static MirrorAcc macc;                 // mirror_stat_lock: since the last summary
 static PlatMutex mirror_stat_lock = PLAT_MUTEX_INIT;
 volatile int64_t m_live_n, m_live_bytes;
@@ -195,7 +197,8 @@ static void mirror_create(PoolRec *r) {
     }
     gen_lock_x();
     ww_who = WW_MCREATE;
-    mrep.sync_queries += snap_regions(r0, r1, mepoch);
+    uint64_t nq = snap_regions(r0, r1, mepoch);
+    mrep.sync_queries += nq, sync_q_tot += nq;
     int untracked = 0;
     for (uint64_t k = r0; k <= r1; k++) untracked |= snap_untracked[k];
     r->mgen = gen_now;   // the whole-range copy below holds every write observed so far
@@ -348,11 +351,12 @@ static void mirror_sync(PoolRec *r, int par) {
         plat_mutex_unlock(&use_lock);
     }
     uint64_t dt = qpc() - t0;
-    if (l_sq) __atomic_fetch_add(&mrep.sync_queries, l_sq, __ATOMIC_RELAXED);
+    if (l_sq) __atomic_fetch_add(&mrep.sync_queries, l_sq, __ATOMIC_RELAXED), __atomic_fetch_add(&sync_q_tot, l_sq, __ATOMIC_RELAXED);
     if (l_kept) __atomic_fetch_add(&mrep.gpu_kept_bytes, l_kept, __ATOMIC_RELAXED);
     if (l_reup) __atomic_fetch_add(&mrep.reup_bytes, l_reup, __ATOMIC_RELAXED);
     __atomic_fetch_add(&mrep.syncs, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&mrep.sync_t, dt, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->acc_prev, r->acc_sub, __ATOMIC_RELAXED);   // the sync period vk_mem_mirror_begin reads
     // Last: a thread that finds it set uses the mirror without use_lock, and its chunk may be sent at once, so the copies
     // are in pend by then. Set first, a chunk used a mirror whose copies were not queued yet, ~900 times every 600
     // frames of a four-player race.
@@ -399,6 +403,12 @@ int vk_mem_mirror_probe(uint64_t addr) {
     mepoch = vk_texture_epoch();
     vk_mem_use(&sp);
     return ((PoolRec *)sp.pool)->mstate == MS_ON;
+}
+
+void vk_mem_mirror_queries(uint64_t *pre, uint64_t *sync) {
+    gen_lock_x();
+    *pre = presnap_q_tot, *sync = sync_q_tot;
+    plat_mutex_unlock(&gen_lock);
 }
 
 void vk_mem_gpu_wrote(const VkMemSpan *sp, uint64_t size) {
@@ -461,6 +471,15 @@ void vk_mem_mirror_begin_sub(int has_work) {
     mepoch = vk_texture_epoch();
     uint64_t q = 0, run0 = 0, run1 = 0;
     int have = 0, want_presnap = !keep || has_work || prev == last_sync_sub;
+    // The pools whose own sync period says they sync in this submission: as long since their last sync as between
+    // their last two (MKW_PRESNAP_PERIOD, default 1; a period of one submission is taken too). The pools synced in the
+    // submission before (MKW_PRESNAP_PERIOD=0) are not the next one's in a race, where a frame is three submissions
+    // and one of them syncs the mirrors: in a race's write-watch trace (6,000 frames, 02/12/2026) that rule took none
+    // of the ~143 regions a frame the syncs needed, and the syncs queried them again one pool at a time; the period
+    // took 97.9 % of them (92.1 % before the race), and 1.4 regions a frame not needed. A/B in two 24-kart races, 152
+    // paired windows: write watch 1.97 -> 1.45 ms a frame, replay -0.42 ms. A pair read while mirror_sync writes it
+    // only mispredicts.
+    int period = RT_KNOB_ON(presnap_period_mode);   // MKW_MIRROR_KEEP_ACC (ours, off) keeps its own rule
     plat_mutex_lock_shared(&pool_lock);
     gen_lock_x();
     ww_ep++;
@@ -468,7 +487,14 @@ void vk_mem_mirror_begin_sub(int has_work) {
     uint64_t b0 = ww_bytes;
     for (int i = 0; want_presnap && i < nm; i++) {
         const PoolRec *r = mlist[i];
-        if (r->acc_sub != prev && r->acc_sub != prev_keep) continue;
+        uint32_t last = __atomic_load_n(&r->acc_sub, __ATOMIC_ACQUIRE);
+        if (keep) {
+            if (last != prev && last != prev_keep) continue;
+        } else if (period) {
+            uint32_t before = __atomic_load_n(&r->acc_prev, __ATOMIC_RELAXED);
+            if (!last || !before || msub - last != last - before) continue;
+        } else if (last != prev)
+            continue;
         uint64_t a = r->import_lo >> SNAP_SHIFT, b = (r->import_hi - 1) >> SNAP_SHIFT;
         if (have && a <= run1 + 1 + (uint64_t)mirror_gap) {
             if (b > run1) run1 = b;
@@ -479,6 +505,7 @@ void vk_mem_mirror_begin_sub(int has_work) {
     }
     if (have) q += snap_regions(run0, run1, mepoch);
     mrep.presnap_bytes += ww_bytes - b0;
+    presnap_q_tot += q;
     if (freeze_idle) freeze_pass();
     plat_mutex_unlock(&gen_lock);
     plat_mutex_unlock_shared(&pool_lock);

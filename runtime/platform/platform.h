@@ -44,6 +44,10 @@ uint64_t plat_cpu_core_of(int cpu);
 // (Intel 12th to 14th generation, AMD Zen 5 with Zen 5c), by the highest maximum clock on Linux and the highest
 // efficiency class on Windows. Every processor when they are all alike or it cannot tell; 0 when unknown.
 uint64_t plat_cpu_fast(void);
+// The processors among those the process may use that share their last-level (L3) cache with processor cpu, cpu
+// itself included: a group of up to 4 cores on Zen to Zen 2 (CCX), a chip of 6 or 8 on a 12- or 16-core Zen 3 or later
+// (CCD), every core on most others. Every processor when it cannot tell.
+uint64_t plat_cpu_l3_of(int cpu);
 int plat_process_affinity(uint64_t mask);   // every thread of the process to the processors in mask; 1 on success
 // Called by a thread doing background work (pipeline builds, prewarming, video decoding): plat_process_affinity leaves
 // it, and the threads it starts with plat_thread_new, on every processor the process had at start, so a hybrid CPU's

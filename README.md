@@ -41,7 +41,7 @@
 </p>
 <!-- i18n-bar:end -->
 
-*Mario Kart World* (Switch 2, versions 1.0.0 and 1.8.0) turned into a native program for Linux and Windows. You need
+*Mario Kart World* (Switch 2, versions 1.0.0, 1.8.0 and 1.9.0) turned into a native program for Linux and Windows. You need
 your own copy of the game, dumped from your own console: nothing of the game is in this repository or its releases.
 
 **It is a recompilation, not an emulator.** The game's AArch64 code is translated to C ahead of time and compiled for
@@ -80,7 +80,7 @@ The open work, in order (details: [docs/project/roadmap.md](docs/project/roadmap
 
 ![The Game files page, where the setup takes the player's dump](docs/images/launcher-files.png)
 
-1. Dump Mario Kart World 1.0.0 or 1.8.0 from your Switch 2 (`exefs/` and `romfs/`, decrypted; 1.8.0 with the update
+1. Dump Mario Kart World 1.0.0, 1.8.0 or 1.9.0 from your Switch 2 (`exefs/` and `romfs/`, decrypted; 1.8.0 and 1.9.0 with the update
    merged into the base RomFS), or the same dump packed as one `.nup` or `.nx` file.
 2. Download the launcher from [Releases](https://github.com/adriadam10/mkw-recomp/releases): the `.AppImage` on Linux
    (`-aarch64` on ARM; glibc 2.31 or newer: Debian 11, Ubuntu 20.04, SteamOS and later) or the `.zip` on Windows,

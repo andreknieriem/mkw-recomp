@@ -283,7 +283,7 @@ void pairs_prewarm(void) {
                 dropped++;
                 continue;
             }
-            for (uint32_t first = 0; first < (gfx_shader_first_store(cs) ? 3u : 1u) && nj < cap; first++)
+            for (uint32_t first = 0; first < (gfx_shader_first_store(cs, 0) ? 3u : 1u) && nj < cap; first++)
                 jobs[nj++] = (PairJob){.kind = JOB_CS, .cs = cs, .first = first}, cs_queued++;
             used++;
             continue;

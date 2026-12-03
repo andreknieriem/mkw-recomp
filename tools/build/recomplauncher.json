@@ -6,7 +6,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Decrypted Mario Kart World 1.0.0 or 1.8.0 (.nup, .nx, or a folder with exefs and romfs)",
+      "label": "Decrypted Mario Kart World 1.0.0, 1.8.0 or 1.9.0 (.nup, .nx, or a folder with exefs and romfs)",
       "formats": [{ "type": "file", "extensions": ["nup", "nx"] }, { "type": "folder" }],
       "check": { "file": "exefs/main" }
     }

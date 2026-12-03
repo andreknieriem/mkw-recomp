@@ -69,56 +69,6 @@ static void memory_event(Cpu *c, cmd_t *o, int event, uint64_t min) {
             (uint64_t)(uintptr_t)o->cb_data);
 }
 
-// ---------- large blocks: the recording buffers, recording copies, clones and queue-order streams
-// Blocks of BIG_MIN or more are kept by power-of-two class when freed and handed out again. Windows' heap gives a block
-// over ~512 KiB its own VirtualAlloc and returns it to the system at free: the critical game thread of a 24-kart Grand
-// Prix (the one that records the race frame, guest 0x105c) spent 2.4 % of its wall time in ZwFreeVirtualMemory under
-// CommandBufferFinalize, AddControlMemory and CallCommands, a TLB shootdown to every core each time, plus the zero-fill
-// faults of the fresh pages, and its realloc copies (fe-chains105c, 27/11/2026). A small block is a plain malloc behind
-// the same header. Every block of these kinds goes through big_alloc/big_free.
-#define BIG_HDR 16
-#define BIG_MIN_SHIFT 16
-#define BIG_MAX_SHIFT 28
-static PlatMutex big_lock = PLAT_MUTEX_INIT;
-static void *big_cache[BIG_MAX_SHIFT + 1][32];
-static int big_n[BIG_MAX_SHIFT + 1];
-
-static int big_keep(int s) { return s <= 21 ? 32 : s <= 24 ? 8 : 2; }   // up to ~150 MiB kept in all
-
-static void *big_alloc(size_t n) {
-    size_t need = n + BIG_HDR;
-    int s = 0;
-    if (need >= (1u << BIG_MIN_SHIFT)) {
-        s = BIG_MIN_SHIFT;
-        while (s <= BIG_MAX_SHIFT && ((size_t)1 << s) < need) s++;
-        if (s > BIG_MAX_SHIFT) s = 0;
-    }
-    uint8_t *b = NULL;
-    if (s) {
-        plat_mutex_lock(&big_lock);
-        if (big_n[s]) b = big_cache[s][--big_n[s]];
-        plat_mutex_unlock(&big_lock);
-        if (!b) b = malloc((size_t)1 << s);
-    } else {
-        b = malloc(need);
-    }
-    if (!b) return NULL;
-    *(uint32_t *)b = (uint32_t)s;
-    return b + BIG_HDR;
-}
-
-static void big_free(void *p) {
-    if (!p) return;
-    uint8_t *b = (uint8_t *)p - BIG_HDR;
-    int s = (int)*(const uint32_t *)b;
-    if (s) {
-        plat_mutex_lock(&big_lock);
-        if (big_n[s] < big_keep(s)) big_cache[s][big_n[s]++] = b, b = NULL;
-        plat_mutex_unlock(&big_lock);
-    }
-    free(b);
-}
-
 // ---------- recording buffer
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) {
     op_hdr h = {op, size};
@@ -131,12 +81,10 @@ static void cmd_reserve(cmd_t *o, size_t need) {
     size_t cap = o->seg ? (size_t)(o->end - o->seg) : 0;
     if (!cap) cap = 64 << 10;
     while (used + need + OP_RESERVE > cap) cap *= 2;
-    uint8_t *b = big_alloc(cap);
+    uint8_t *b = cmd_seg_resize(o->seg, used, cap, &cap);   // a block: a large recording's becomes its copy
     if (!b)  // a few MiB at most: only a process out of memory refuses it (#749, #773: Windows, RAM and page file used up)
         rt_fatal("nvn: command recording buffer of %zu bytes: the system is out of memory (turn on the Windows page file "
                  "or close other programs)", cap);
-    if (used) memcpy(b, o->seg, used);
-    big_free(o->seg);
     o->seg = b;
     o->cur = b + used;
     o->end = b + cap;
@@ -246,7 +194,7 @@ NVN_API(nvnCommandBufferInitialize) {
 // void nvnCommandBufferFinalize(NVNcommandBuffer *cmd): handles outlive their recorder
 NVN_API(nvnCommandBufferFinalize) {
     cmd_t *o = cmd_of(c);
-    big_free(o->seg);
+    cmd_seg_free(o->seg);
     o->seg = o->cur = o->end = NULL;
     o->magic = 0;
     cb_set_disabled(o, CB_NO_COMMAND | CB_NO_CONTROL, 0);
@@ -301,7 +249,7 @@ NVN_API(nvnCommandBufferBeginRecording) {
     cmd_t *o = cmd_of(c);
     if (o->recording) rt_log("nvn: BeginRecording on command buffer %p while it records", (void *)o);
     o->recording = 1;
-    o->cur = o->seg;   // the previous recording was copied at EndRecording
+    o->cur = o->seg;   // the previous recording was copied at EndRecording, or took the buffer that one had
     o->rec_start = o->cmd_used;
     put_hdr(cmd_alloc(o, 8), OP_BEGIN, 8);
     o->hw_used -= 8;   // BEGIN and END have no hardware equivalent
@@ -319,7 +267,15 @@ NVN_API(nvnCommandBufferEndRecording) {
     put_hdr(cmd_alloc(o, 8), OP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    uint8_t *copy = cmd_copy_flatten(o->seg, (size_t)(o->cur - o->seg));
+    size_t rec_n = (size_t)(o->cur - o->seg), next_cap = 0;
+    uint8_t *copy, *next;
+    // MKW_REC_HANDOVER: a large recording keeps its buffer as its copy, and the next one gets a buffer about its size
+    if (cmd_copy_takes(rec_n) && (next = cmd_seg_resize(NULL, 0, rec_n + rec_n / 16, &next_cap))) {
+        copy = cmd_copy_take(o->seg, rec_n);
+        o->seg = o->cur = next, o->end = next + next_cap;
+    } else {
+        copy = cmd_copy_flatten(o->seg, rec_n);
+    }
     // Finalizing the recorder does not retire its handle; only reusing the control memory it was recorded in does.
     uintptr_t lo = (uintptr_t)o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     uintptr_t hi = o->ctl ? lo + 1 : 0;

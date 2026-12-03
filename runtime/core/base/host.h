@@ -278,6 +278,10 @@ uint64_t ldr_plt_stub(const char *module, const char *name); // PLT stub whose G
 const char *ldr_describe(uint64_t a, char *buf, int n);    // "main+0x1234 (symbol+0x10)", "host <name>", or the address
 uint8_t *ldr_read_verified(const char *dir, const char *file, size_t *len);   // whole file, SHA-256 checked against
                                                            // the game code's tables (fatal on mismatch); free() it
+// gamelib.c: the mods' code changes (exefs/ .ips, .pchtxt) the game code was built with; 0 without tables, not fatal
+// as rt_game is (hacks_lock's MKW_HACK_CODE_MODS). Declared here, not in gamelib.h, which RT_GAME_ID hashes: a line
+// there makes every player's game code library be built again.
+int rt_game_code_mods(void);
 
 // Written by tools/build/build.py into build/obj/rt/defaults.c (the game code's own tables: gamelib.h).
 extern const char rt_default_exefs[], rt_default_romfs[], rt_default_profile[];

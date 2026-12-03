@@ -467,6 +467,8 @@ static void tab_graphics(float scale) {
     {   // the game's present interval (core/boot/game.c), live; "game" (its own 1-2 choice) is for A/B only
         static const char *const vals[] = {"auto", "players", "60", "30", "20", "15"};
         const char *names[6] = {menu_text(UI_MENU_FPS_AUTO), "Players", "60", "30", "20", "15"};
+        // automatic while a plugin holds the hacks' lock, whatever the row says (core/boot/game.c fps_setting)
+        if (hacks_locked()) opt_disable_next(UI_MENU_FPS_LOCKED);
         opt_choice_list("MKW_FPS", UI_MENU_FPS, vals, names, 6, UI_MENU_FPS_DESC);
     }
     // No "Logic rate" row (UI_MENU_LOGIC_HZ) until rates above 60 work: core/boot/game.c frame_logic_hz
