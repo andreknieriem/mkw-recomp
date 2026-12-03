@@ -164,7 +164,20 @@ void ph_pass_end(VkExec *ex) {   // right after vkCmdEndRendering was counted
     if (P && P->ex == ex && P->cb == ex->cb) P->at = ex->recorded;
 }
 
-int ph_following(void) { return P && ph_mode(); }
+// Whether the draws are followed (ph_draw, per draw). With MKW_PASS_HAZARDS=players (perf fork) only for the player counts
+// MKW_PASS_HAZARDS_PLAYERS turns on: following every draw while on() kept every barrier cost the chunk threads ~9 % of
+// their time for nothing (ph_sample and ph_textures, 4 players with 0,0,0,0, s240, 03/12/2026). The answer is kept
+// per thread until the view count changes (rt_knob_players_on parses the list). Untracked draws advance ex->recorded,
+// so a pass after them is not followed (followed) and keeps its barrier.
+int ph_following(void) {
+    if (!P) return 0;
+    int m = ph_mode();
+    if (m < 4) return m != 0;
+    static _Thread_local int views = -1, act;
+    int v = vk_exec_views();
+    if (v != views) views = v, act = rt_knob_players_on(m);
+    return act;
+}
 
 // A draw of the open pass samples s: 1 when it was rendered or cleared since the last barrier, outside this pass.
 int ph_sample(const PhRange *s) {
