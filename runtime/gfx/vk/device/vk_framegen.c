@@ -1023,7 +1023,21 @@ static int mult_choice(int *fallback) {
 
 static int mult_now(void) { int fallback; return mult_choice(&fallback); }
 
-int vk_fg_wanted(void) { return strcmp(framegen_setting(), "off") != 0; }
+// MKW_FRAMEGEN=players (perf fork): wanted when any player count's entry is on, so that the swapchain and the device
+// are made for it at the start, with no views and so its count's "off": asked for the start's count only, a list such
+// as off,off,auto,auto never made a frame in a four-player race (s254 against s255, 03/12/2026). Which factor applies is
+// still the current count's (framegen_setting, mult_choice).
+int vk_fg_wanted(void) {
+    const char *v = cfg_value("MKW_FRAMEGEN");
+    if (strcmp(v, "players")) return strcmp(v, "off") != 0;
+    const char *l = cfg_get("MKW_FRAMEGEN_PLAYERS");
+    for (; l && *l; l += strcspn(l, ","), l += *l == ',') {
+        size_t n = strcspn(l, ",");
+        while (n && (*l == ' ')) l++, n--;
+        if (n && !(n >= 3 && !strncmp(l, "off", 3))) return 1;
+    }
+    return 0;
+}
 
 // The menu's note: the selected factor does not split this screen's refreshes evenly at the game's rate now.
 int vk_fg_uneven(void) {
