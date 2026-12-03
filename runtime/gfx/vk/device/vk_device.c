@@ -210,6 +210,8 @@ void vk_gpu_report(VkInstance inst, VkGpuReport *r) {
         vkGetPhysicalDeviceProperties(pd[i], &p);
         snprintf(g->name, sizeof g->name, "%s", p.deviceName);
         g->api = p.apiVersion, g->type = p.deviceType;
+        g->vendor = p.vendorID, g->device = p.deviceID;
+        memcpy(g->cache_uuid, p.pipelineCacheUUID, VK_UUID_SIZE);
         if (p.apiVersion >= VK_API_VERSION_1_2) {   // the driver's name and version (Mesa's release, NVIDIA's)
             VkPhysicalDeviceDriverProperties dp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
             VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp};

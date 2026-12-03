@@ -158,10 +158,10 @@ def test_warm_failure_does_not_fail_the_setup(
     # Until 17/11/2026 the prewarm ran the game for a minute and kept the keys of what its title drew.
     def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
         if failure == "timeout":
-            raise prepare.subprocess.TimeoutExpired(argv, 1)
+            raise subprocess.TimeoutExpired(argv, 1)
         return SimpleNamespace(returncode=70)
 
-    monkeypatch.setattr(prepare.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     prepare.warm(tmp_path / "game", tmp_path / "setup-work")  # does not raise
     assert "left to the game" in capsys.readouterr().err
 
@@ -417,7 +417,7 @@ def test_warm_uses_launcher_with_selected_installation(tmp_path: Path, monkeypat
         calls.append((argv, kwargs))
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(prepare.subprocess, "run", start)
+    monkeypatch.setattr(subprocess, "run", start)
     prepare.warm(game, game / "setup-work", runtime)
     argv, kwargs = calls[0]
     assert argv == [str(runtime / ("mkw.exe" if os.name == "nt" else "mkw")), "--prewarm"]
@@ -438,14 +438,14 @@ def test_setup_preserves_short_alias_for_warmup(tmp_path: Path, monkeypatch: pyt
 
     def start(argv: list[str], **kwargs: object) -> SimpleNamespace:
         calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="")
 
     monkeypatch.setattr(prepare, "own_children", lambda: None)
     monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
     monkeypatch.setattr(prepare, "STEPS", ("check", "warm"))
     monkeypatch.setattr(prepare, "check", lambda *args: (source / "exefs", source / "romfs",
                                                        SimpleNamespace(name="test")))
-    monkeypatch.setattr(prepare.subprocess, "run", start)
+    monkeypatch.setattr(subprocess, "run", start)
     monkeypatch.setattr(sys, "argv", ["prepare.py", "--game", str(alias), "--runtime", str(runtime),
                                       "--source", str(source)])
     # main opens its setup log on stderr. Restore pytest's capture stream after exercising the real argument path
@@ -457,9 +457,50 @@ def test_setup_preserves_short_alias_for_warmup(tmp_path: Path, monkeypatch: pyt
     finally:
         if sys.stderr is not original_stderr:
             sys.stderr.close()
-    argv, kwargs = calls[0]
-    assert argv == [str(runtime / "mkw"), "--prewarm"]
-    assert kwargs["env"]["MKW_GAME_DIR"] == str(alias)
+    assert [c[0][1] for c in calls] == ["--gpu-key", "--prewarm"]
+    for argv, kwargs in calls:  # both pick the GPU by the game folder's mkw.ini
+        assert argv[0] == str(runtime / "mkw")
+        assert kwargs["env"]["MKW_GAME_DIR"] == str(alias)
+
+
+GPU = "10de:2208:" + "ab" * 16
+
+
+@pytest.mark.parametrize("before", ["none", "version only", "other driver"])
+def test_warm_key_names_the_gpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str) -> None:
+    # #1051: a driver update after the setup made the next start compile every pipeline before its window opened.
+    # The warm key ends in the GPU and driver (the start screen reads it there); a warm step done before the key had
+    # one is taken as done, so an update does not warm every player again.
+    game, runtime, source = tmp_path / "game", tmp_path / "launcher", tmp_path / "dump"
+    game.mkdir()
+    base = (f"{prepare.build.game_id()} test {prepare.translator_key()} pairs{prepare.PAIRS_VERSION} "
+            f"pack{prepare.PACK_VERSION}")  # fmt: skip
+    old = {"none": None, "version only": base, "other driver": f"{base} gpu 10de:2208:{'cd' * 16}"}[before]
+    if old:
+        prepare.save_state(game, {"done": {"warm": old}})
+    calls = []
+
+    def start(argv: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append(argv[1])
+        return SimpleNamespace(returncode=0, stdout=GPU + "\n" if argv[1] == "--gpu-key" else "")
+
+    monkeypatch.setattr(prepare, "own_children", lambda: None)
+    monkeypatch.setattr(prepare.update, "ca_file", lambda: None)
+    monkeypatch.setattr(prepare, "STEPS", ("check", "warm"))
+    monkeypatch.setattr(prepare, "check", lambda *args: (source / "exefs", source / "romfs",
+                                                       SimpleNamespace(name="test")))
+    monkeypatch.setattr(subprocess, "run", start)
+    monkeypatch.setattr(sys, "argv", ["prepare.py", "--game", str(game), "--runtime", str(runtime),
+                                      "--source", str(source)])
+    original_stderr = sys.stderr
+    try:
+        prepare.main()
+    finally:
+        if sys.stderr is not original_stderr:
+            sys.stderr.close()
+            sys.stderr = original_stderr
+    assert json.loads((game / "setup-state.json").read_text())["done"]["warm"] == f"{base} gpu {GPU}"
+    assert ("--prewarm" in calls) == (before != "version only")
 
 
 @pytest.mark.parametrize("driver", ["clang", "lld-link", "zig"])

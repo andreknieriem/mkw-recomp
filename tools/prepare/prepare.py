@@ -70,7 +70,6 @@ import hashlib  # noqa: E402
 import json
 import os
 import shutil
-import subprocess
 import threading
 import time
 
@@ -83,6 +82,7 @@ import game_texts  # (build_all: the game's texts in ca, gl, eu, tr)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gamecode import DamagedSource, compile_game, cpu_level
 from gamesource import check, is_nx, loose_romfs, package_key, unpack, verify_package
+from warmstep import gpu_key, warm
 import seqnodes  # (the phase table Straight to presses through the menus by)
 from gamecopy import BUILD_BYTES, check_space, clear_dir, copy_tree, own_dir, remove_stale, romfs_bytes, tree_bytes
 from nup import Nup
@@ -127,7 +127,6 @@ if _LOGGED:
 
 SHADER_DIRS = ("Effect", "Layout", "Lib")  # extract.py's SHADER_DIRS: with Shader/, the RomFS folders it reads
 STEPS = ("check", "exefs", "romfs", "generate", "compile", "shaders", "warm", "cleanup")
-WARM_TIMEOUT = 1800  # mkw --prewarm: ~10 000 shader libraries compiled cold on every core
 
 
 def recomplauncher_progress():
@@ -241,33 +240,6 @@ GENERATOR = [
     *sorted((ROOT / "recomp").glob("patches-mkw*.txt")),
 ]  # each version's table
 COMPILER = [*GENERATOR, ROOT / "tools/build/build.py", ROOT / "tools/prepare/gamecode.py"]
-
-
-def warm(game: Path, work: Path, runtime: Path | None = None, out: Path | None = None) -> None:
-    """mkw --prewarm, without the game: the shader libraries of every program pair of the copy (pipeline-pairs.bin,
-    from the shaders step) compiled into the driver's caches and pipeline-cache.bin, so the first start only loads
-    them (runtime/gfx/vk/pipe/vk_pipe_pairs.c). Until 17/11/2026 this ran the game for a minute and kept the keys of
-    what its title drew; a new place still drew with libraries compiling. Its log is logs/warm.log (#437: in mkw.log
-    it pushed the player's last run out of the file reports attach). A driver that crashes or hangs here does not fail
-    the setup: the prewarm's mark (pipeline-keys.prewarm) then skips it at every start on that GPU and driver, and the
-    game builds its pipelines as it draws, as before. out: an update's setup-next/ (--next), whose SPIR-V it reads
-    and where its caches go; the game folder's mkw.ini still picks the GPU."""
-    exe = (runtime or game) / ("mkw.exe" if os.name == "nt" else "mkw")
-    env = dict(os.environ, MKW_LOG_NAME="warm", MKW_GAME_DIR=str(game))
-    if out:  # its own spirv/ when the update translated (nextsetup.seed)
-        spirv = out / "spirv" if (out / "spirv").is_dir() else game / "spirv"
-        env |= {"MKW_SPIRV": str(spirv), "MKW_PIPELINE_CACHE": str(out / "pipeline-cache.bin")}
-    emit("progress", 0, 1)
-    try:
-        p = subprocess.run([str(exe), "--prewarm"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=WARM_TIMEOUT, check=False)  # fmt: skip
-    except subprocess.TimeoutExpired:
-        print(f"warm: the pipeline prewarm took over {WARM_TIMEOUT} s; left to the game", file=sys.stderr)
-    else:
-        if p.returncode:
-            print(f"warm: the pipeline prewarm failed (exit {p.returncode}, {game / 'logs/warm.log'}); left to the game",
-                  file=sys.stderr)  # fmt: skip
-    emit("progress", 1, 1)
 
 
 def clear_work(work: Path) -> None:
@@ -442,6 +414,9 @@ def main() -> None:
             # translator skipped it and left the new libraries to the first start)
             "warm": f"{build.game_id()} {version.name} {translator_key()} pairs{PAIRS_VERSION} pack{PACK_VERSION}",
         }
+        warm_version = keys["warm"]
+        if gpu := gpu_key(game, runtime):  # last in the key: the start screen reads it from there
+            keys["warm"] += f" gpu {gpu}"
         # not a step of its own (the start screen shows STEPS): renodx.py's programs, done before warm under their own
         # key, so a change to renodx.py does not redo the shaders step for everyone
         keys["tonemap"] = tonemap_key(keys["shaders"])
@@ -452,6 +427,11 @@ def main() -> None:
             "shaders": f"{exefs_src} {romfs_src} {translator_key()}",
             "warm": f"{build.game_id()} {romfs_src}",
         })  # fmt: skip
+        # a warm step done before the key had the GPU is taken as done for this one: warming every player again at
+        # this update would cost AMD's Windows driver its 300 s cut (#1031); a stale cache costs one start, as before
+        if gpu and state["done"].get("warm") == warm_version:
+            state["done"]["warm"] = keys["warm"]
+            save_state(dest, state)  # the step is skipped below, and the start screen reads the GPU from the record
         if args.recomplauncher:
             library = "mkwgame.dll" if args.target == "windows" else "mkwgame.so"
             for output, step_name in (

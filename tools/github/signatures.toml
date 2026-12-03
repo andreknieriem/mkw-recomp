@@ -44,7 +44,8 @@ what = "Linux: the shader step split the path of its helper library at a space i
 issue = 1060
 wiki = "is-not-mario-kart-world-100--is-not-a-known-version-of-mario-kart-world"
 all = ["is not a known version of Mario Kart World", "f5d2aabbe31e639e"]
-what = "the game copy is 1.9.0 (exefs/main build id f5d2aabbe31e639e), supported in main from #1073 and not in this release"
+fixed = "v0.1.22"
+what = "the game copy is 1.9.0 (exefs/main build id f5d2aabbe31e639e), supported from v0.1.22 (#1073)"
 
 [[signature]]
 issue = 18

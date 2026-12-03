@@ -2278,7 +2278,8 @@ extern "C" int launcher_run(void) {
     exe_dir(L.exe_dir, sizeof L.exe_dir);
     parse_test();
     int updated = update_just_installed(L.exe_dir, L.updated, sizeof L.updated);
-    int other = !updated && !L.shot_at && setup_from_other_version();
+    // or the warm step's caches are for another GPU driver (setup_gpu_changed): warmed again there, with its bar
+    int other = !updated && !L.shot_at && (setup_from_other_version() || setup_gpu_changed(cfg_game_dir()));
     if (console_start(updated, other)) return LAUNCHER_PLAY;
     if (!open_window()) return no_window();
     L.picked_event = SDL_RegisterEvents(1);
@@ -2316,7 +2317,7 @@ extern "C" int launcher_run(void) {
             rt_log("launcher: the mkw-recomp: links (GameBanana 1-Click) could not be registered");
     }
     if ((updated || other) && L.tools && plat_file_exists(state)) {
-        if (other) rt_log("launcher: the game files were set up by another version: setting up again what changed");
+        if (other) rt_log("launcher: the game files were set up by another version or driver: setting up again what changed");
         L.page = PAGE_FILES;   // set up again what the new version changed, from the last setup's copy
         // no source and no mode: prepare.py takes both from the record, so the player's RomFS choice survives an
         // update (asking for "copy" here would copy the whole RomFS over a linked one)

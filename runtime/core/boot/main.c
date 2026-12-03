@@ -676,7 +676,7 @@ static int usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--exefs DIR] [--romfs DIR|FILE.nup|FILE.nx] [--nup FILE] [--profile DIR] [--mod NAME]... [--launcher | --play | --selftest | --probe-loader | --probe-plugin | "
                     "--probe-cfg | --probe-kernel | --probe-audio | --probe-services | --probe-fs | --probe-gfx-abi | "
                     "--probe-nvn | --probe-nvn-tex | --probe-window | --probe-vkmem | "
-                    "--probe-vkexec | --probe-astc | --probe-framegen | --probe-gpu-clocks | --probe-fps | --probe-wheel | --probe-oflow | --probe-fsr-fg | --probe-merge | --probe-spill | --probe-share | --probe-discord | --probe-dsu | --probe-texpre | --texpre | --prewarm | --boot |--seconds S [--shot PNG]]\n", argv0);
+                    "--probe-vkexec | --probe-astc | --probe-framegen | --probe-gpu-clocks | --probe-fps | --probe-wheel | --probe-oflow | --probe-fsr-fg | --probe-merge | --probe-spill | --probe-share | --probe-discord | --probe-dsu | --probe-texpre | --texpre | --prewarm | --gpu-key | --boot |--seconds S [--shot PNG]]\n", argv0);
     return 2;
 }
 
@@ -765,7 +765,8 @@ static void portable_paths(RtConfig *c) {
     // The RomFS: a romfs/ folder of loose files in the selected game folder, as exefs/ (MKW_ROMFS, mkw.ini's romfs and
     // --romfs may also name a .nup package, romfs.c).
     c->romfs = portable_path(exe, "MKW_ROMFS", "romfs", NULL, pp_romfs, sizeof pp_romfs, c->romfs);
-    if (!*c->romfs && setup_linked_romfs(exe, pp_romfs, sizeof pp_romfs)) {
+    // NULL too: the start screen's paths (run_launcher) set only the profile, and #1038's case crashed it there
+    if ((!c->romfs || !*c->romfs) && setup_linked_romfs(exe, pp_romfs, sizeof pp_romfs)) {
         rt_log("cfg: mkw.ini names no romfs; the last setup linked %s, used and written back", pp_romfs);
         c->romfs = pp_romfs;
         cfg_set("MKW_ROMFS", pp_romfs);
@@ -1125,6 +1126,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--probe-texpre")) return probe_texpre();
     if (!strcmp(mode, "--texpre")) return vk_texpre_encode();
     if (!strcmp(mode, "--prewarm")) return vk_pipeline_prewarm_main();
+    if (!strcmp(mode, "--gpu-key")) return vk_gpu_key_main();
     if (!strcmp(mode, "--boot")) { cfg.boot = 1; rt_boot(); return 0; }
     return usage(argv[0]);
 }

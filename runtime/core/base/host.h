@@ -460,3 +460,4 @@ int probe_gpu_clocks(void);                                // clk_probe.c: the G
 
 int vk_texpre_encode(void);                                  // vk_texpre.c: --texpre (BC7 of the recorded ASTC textures)
 int vk_pipeline_prewarm_main(void);                          // vk_pipe_pairs.c: --prewarm (setup's warm step, no game)
+int vk_gpu_key_main(void);                                   // vk_gpu_check.c: --gpu-key (the warm step's GPU and driver)
