@@ -48,6 +48,8 @@ static int rt_ab(void) { return 0; }
 static int rt_knob(const char *name, const char *def) { (void)name; return atoi(def); }
 static const char *cfg_get(const char *key) { (void)key; return NULL; }
 static int frame_logic_hz(void) { return 60; }
+// MKW_FRAMEGEN with its "players" rows resolved (game.c, defined before the selector)
+static const char *framegen_setting(void) { return cfg_value("MKW_FRAMEGEN"); }
 """
 
 MAIN = r"""
