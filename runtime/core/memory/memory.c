@@ -454,10 +454,19 @@ static int thaw_fault(uint64_t a) {
         if (plat_inc32(&retried) <= 4) rt_log("memory: fault at %#llx raced a trap set again: retried", (unsigned long long)a);
         return 1;
     }
-    if (st != PLAT_PROT_RW && trap_ok > 0)   // the crash report follows: say whether a trap was involved
-        rt_log("memory: fault at %#llx: page state %d, not trapped (%lld trapped now)", (unsigned long long)a, st,
-               (long long)ntrapped);
-    if (st != PLAT_PROT_RW && trap_ok > 0) {   // perf fork: who protected the page last (plat_mem_protect_history)
+    // The crash report follows: say whether a trap was involved, and who touched the page. A fault outside our
+    // executable and the game library (libc's memcpy, a driver) gets no report into the log, only a line on stderr
+    // (#1068: four logs ending at "page state -1" in the alias region, the page unmapped), so the faulting code and
+    // its caller go here as module+offset (tools/run/sym.py).
+    if (st != PLAT_PROT_RW && trap_ok > 0) {
+        char pm[64] = "?", rm[64] = "?";
+        uintptr_t pb = 0, rb = 0, pc = (uintptr_t)plat_fault_pc, ret = (uintptr_t)plat_fault_ret;
+        plat_module_of(pc, pm, sizeof pm, &pb);
+        plat_module_of(ret, rm, sizeof rm, &rb);
+        rt_log("memory: fault at %#llx: page state %d, not trapped (%lld trapped now); %s at %s+%#llx, stack top %s+%#llx",
+               (unsigned long long)a, st, (long long)ntrapped, plat_fault_write ? "write" : "read", pm,
+               (unsigned long long)(pc - pb), rm, (unsigned long long)(ret - rb));
+        // perf fork: who protected the page last (plat_mem_protect_history)
         PlatProtNote h[8];
         int k = plat_mem_protect_history(a & ~(PAGE - 1), h, 8);
         uint64_t now = kern_now_ns();

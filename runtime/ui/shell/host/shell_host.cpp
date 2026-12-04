@@ -40,6 +40,7 @@ extern "C" {
 #include "cfg.h"
 #include "gamelib.h"
 #include "input.h"
+#include "input_sdl.h"
 #include "platform/platform.h"
 #include "ui_ext.h"
 #include "ui_text.h"
@@ -367,6 +368,7 @@ int shell_run(void) {
             }
             if (e.type == SDL_EVENT_JOYSTICK_ADDED && !SDL_IsGamepad(e.jdevice.which)) input_wheel_map();
             if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11 && !e.key.repeat) shell_fullscreen(!FullscreenNow());
+            input_sdl_menu_event(H.win, &e); // a binding's capture in Settings > Controls reads the keys (#1080)
             if (H.shot_at) continue;
             // the pointer comes in window units, the stage is laid out in pixels: on a scaled display (Wayland
             // 1.85x) it would land at 1/1.85 of its place
@@ -435,6 +437,7 @@ int shell_run(void) {
     ImGui::DestroyContext();
     SDL_DestroyRenderer(H.ren);
     settings_hdr_window(nullptr);
+    input_sdl_menu_event(H.win, NULL); // nothing held from here reaches the game
     SDL_DestroyWindow(H.win);
     H.ren = nullptr, H.win = nullptr;
     SDL_Quit();

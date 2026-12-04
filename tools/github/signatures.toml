@@ -231,6 +231,12 @@ what = "the game's code at main+0xb879f0 reads a field of a resource that is not
 wiki = "180-crash-right-after-pressing-play-reading-address-0x150-main0xb879f0"
 
 [[signature]]
+issue = 1077
+all = ["reading address 0x150", "main+0xc87da0"]
+what = "1.9.0's code at main+0xc87da0 (1.8.0's main+0xb879f0, #404) reads the performance settings general_format did not give (access violation at 0x150): a 1.9.0 setup from a .nup over a folder set up with 1.8.0 kept 31 of 1.8.0's RomFS files; until the release after v0.1.22, delete the romfs folder in the game folder and set up again, or choose \"Use it where it is\" for the RomFS"
+wiki = "180-crash-right-after-pressing-play-reading-address-0x150-main0xb879f0"
+
+[[signature]]
 issue = 684
 wiki = "does-not-decompress-the-game-copy-is-damaged"
 all = ["does not decompress"]

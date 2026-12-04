@@ -296,6 +296,7 @@ uint32_t kern_main_thread(Cpu **cpu);                      // main thread object
 void kern_main_stack(uint64_t *base, uint64_t *size);      // the main thread's stack, size 0 before kern_main_thread;
                                                            // svc.c reports it to QueryMemory, memory.c does not know it
 void kern_run_on_guest_main(void (*fn)(Cpu *c));           // start the guest main host thread, run fn there, join
+struct PlatThread *kern_guest_main_thread(void);           // that thread while it runs, else NULL (vk_place.c)
 int kern_core_away(void);                                  // give the virtual core up around a blocking host wait
 void kern_core_back(int *away);
 void kern_checkpoint(void);                                // preemption point, at every SVC and indirect call

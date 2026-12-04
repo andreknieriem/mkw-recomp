@@ -62,13 +62,7 @@ Early, and moving fast (12/11/2026):
 
 ## Roadmap
 
-The open work, in order (details: [docs/project/roadmap.md](docs/project/roadmap.md)):
-
-- **60 fps in races**: recording the game's frame for Vulkan is on the critical path, so it needs less CPU.
-- **The picture as on the console**: the last shader bugs and the kart's shadow.
-- **Every menu checked** against the console.
-- **No GPU hangs**, less GPU memory, loading without stutter, a Linux package for non-rolling distributions.
-- **1.8.0 on par with 1.0.0**: ultrawide, shadow map size, fixed seed ([#19](https://github.com/adriadam10/mkw-recomp/issues/19)).
+See the [project roadmap](docs/project/roadmap.md) for the current priorities, completed milestones and open work.
 
 ## Playing
 

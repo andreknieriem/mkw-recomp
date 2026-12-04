@@ -272,7 +272,7 @@ void vk_exec_draw_timing_chunk(void);
 int vk_exec_draw_timing_chunks(char *buf, int size, double us_per_tick);
 void vk_exec_written_share(VkExec *ex);   // vk_exec_cb.c: its chunks report each GPU-written range once (vk_exec_written.c)
 void vk_exec_par_log(void);
-// The chunk threads' placement (vk_backend.c replay_core, MKW_REPLAY_L3): thread t (1..n) on the processors of
+// The chunk threads' placement (vk_place.c vk_replay_place, MKW_REPLAY_L3): thread t (1..n) on the processors of
 // masks[t], applied by each thread at its next job; only the first `active` threads take chunks (0: all of them).
 // vk_exec_par_threads: how many chunk threads there are (0 before the first submission).
 void vk_exec_par_place(const uint64_t *masks, int n, int active);

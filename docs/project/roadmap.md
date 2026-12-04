@@ -9,7 +9,7 @@ what already shipped is in the [CHANGELOG](../../CHANGELOG.md).
 ## 1. Nothing hangs the GPU
 
 - GPU hangs on some AMD drivers: upload batches are split; breadcrumbs and `VK_EXT_device_fault` are in place to find the cause of the rest.
-- Less GPU memory: races run in 4 GiB with every texture; sparse tiles above 768 MiB are next.
+- Less GPU memory: races run in 4 GiB with every texture; on 4-6 GB cards the render targets stay in VRAM (taken first, memory priorities), so a simulated 3.5 GB card races at full speed (a real one is still to check, [#481](https://github.com/adriadam10/mkw-recomp/issues/481)); sparse tiles above 768 MiB are next.
 
 ## 2. The picture as on the console
 

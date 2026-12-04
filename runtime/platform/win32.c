@@ -141,6 +141,8 @@ uint64_t plat_cpu_fast(void) {
     return fast;
 }
 
+uint64_t plat_cpu_slow(void) { return 0; }   // the placement that uses it (MKW_CHAIN_FAST) is Linux only
+
 uint64_t plat_cpu_l3_of(int cpu) {
     DWORD_PTR proc, sys;
     if (cpu < 0 || cpu > 63 || !GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys)) return 0;
@@ -161,7 +163,7 @@ uint64_t plat_cpu_l3_of(int cpu) {
 
 // Placement is by CPU sets (Windows 10), not by affinity masks. A process's affinity mask bounds every thread's:
 // SetThreadAffinityMask fails (ERROR_INVALID_PARAMETER) for a processor the process's mask leaves out, so "this thread
-// alone on a core, the rest of the process off it" (vk_backend.c replay_core) cannot be said with masks. It was said
+// alone on a core, the rest of the process off it" (vk_place.c vk_replay_place) cannot be said with masks. It was said
 // with them until 01/12/2026: the process lost the core and the replay thread never got it (#600: the per-processor
 // counters of a four-player race on a Ryzen 7 3700X, processors 14 and 15 idle under the log's "the replay thread
 // alone on processor 14"). The process's default CPU sets hold for every thread that has selected none, those already

@@ -204,6 +204,26 @@ uint64_t plat_cpu_fast(void) {
     return fast;
 }
 
+// The third speed: the processors more than 10 % below the fastest of those that are not fast, such as Panther Lake's
+// low-power E-cores (3.3 GHz, no L3) under its E-cores (3.7) and P-cores (4.7-4.8; #1081). 0 with two speeds or fewer.
+uint64_t plat_cpu_slow(void) {
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof set, &set)) return 0;
+    uint64_t freq[64] = {0}, top = 0, mid = 0, slow = 0;
+    for (int i = 0; i < 64; i++) {
+        if (!CPU_ISSET(i, &set)) continue;
+        char path[96];
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
+        if (!read_u64_file(path, &freq[i]) || !freq[i]) return 0;
+        if (freq[i] > top) top = freq[i];
+    }
+    for (int i = 0; i < 64; i++)
+        if (freq[i] * 10 < top * 9 && freq[i] > mid) mid = freq[i];
+    for (int i = 0; i < 64; i++)
+        if (freq[i] && freq[i] * 10 < mid * 9) slow |= 1ull << i;
+    return slow;
+}
+
 // Background threads (plat_thread_background): their ids, kept out of plat_process_affinity, and the processors the
 // process had before any change, which they keep. An id leaves the list when its thread ends (thread_main), before
 // Linux can give it to a new thread.
