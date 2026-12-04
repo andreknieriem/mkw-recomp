@@ -366,6 +366,29 @@ static _Thread_local TexMemo *TD;   // TD_N per recording thread (vk_exec_draw_t
 
 _Thread_local uint64_t td_stat[7];
 
+static inline uint32_t td_index(uint64_t h, uint32_t type, int separate) {
+    return (uint32_t)((h * 0x9E3779B97F4A7C15ull ^ (uint64_t)type << 7 ^ (uint64_t)separate) >> 51);
+}
+
+// The memo entries of a draw's sampled textures fetched together before the bindings are filled: each probe is a
+// random line of a 512 KiB table per thread, and fill_binding met them one after the other, a miss at a time.
+static void td_prefetch(const VkExec *ex, const VkPipeInfo *info) {
+    if (!TD) return;
+    for (uint32_t i = 0; i < info->n_bindings; i++) {
+        const VkPipeBinding *b = &info->bindings[i];
+        if (b->kind != GFX_RES_TEX || b->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ||
+            b->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER)
+            continue;
+        int st = nvn_stage_of(b->stage);
+        uint32_t cnt = b->count ? b->count : 1;
+        for (uint32_t k = 0; k < cnt; k++) {
+            int slot = b->res->slot + (int)k;
+            uint64_t h = slot >= 0 && slot < 128 ? ex->tex[st][slot] : 0;
+            if (h) __builtin_prefetch(&TD[td_index(h, b->res->type, b->res->separate)]);
+        }
+    }
+}
+
 static void tex_lock_once(int *locked) {
     if (*locked) return;
     uint64_t t = pd_on ? plat_cycles() : 0;
@@ -388,7 +411,7 @@ static void tex_info(VkExec *ex, const GfxShaderRes *r, uint64_t h, int storage,
     }
     uint64_t th = pd_on ? plat_cycles() : 0;
     uint32_t gen = vk_texture_slots_gen(), ep = vk_texture_epoch(), sg = vk_sampler_gen();   // before any lookup
-    typeof(TD[0]) *m = &TD[(h * 0x9E3779B97F4A7C15ull ^ (uint64_t)r->type << 7 ^ (uint64_t)separate) >> 51];
+    typeof(TD[0]) *m = &TD[td_index(h, r->type, separate)];
     if (m->valid && m->h == h && m->type == r->type && m->separate == separate && m->sgen == sg &&
         slot_still(&m->gen, m->tok, h, gen) && !vk_tmp_memo_skip(m->image)) {
         td_stat[0]++;
@@ -1005,6 +1028,7 @@ void bind_resources(VkExec *ex, const VkPipeInfo *info) {
         }
         partial = 0, upc_now = 1;
     }
+    if (!partial && !xuse) td_prefetch(ex, info);
     uint32_t nd = 0;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         const VkPipeBinding *b = &info->bindings[i];
@@ -1215,13 +1239,18 @@ struct BindTls {
     DrawRS rs;
     DrawUPD upd;
     DrawBRA bra;
-    TexMemo td[TD_N];
+    // One cache line per entry (a TexMemo is 64 bytes): from calloc the table sat 16 bytes off a line (glibc's mmap
+    // chunks), so every probe of tex_info touched two lines, each a likely miss (the probe was 0.71 % of all samples
+    // of a 4-player race, the hottest line of fill_binding, U31).
+    _Alignas(64) TexMemo td[TD_N];
 };
+_Static_assert(sizeof(TexMemo) == 64, "a TexMemo fills one cache line");
 
 // This thread's descriptor state (vk_exec_draw_thread).
 void vk_exec_bind_thread(void) {
-    struct BindTls *t = calloc(1, sizeof *t);
+    struct BindTls *t = plat_aligned_alloc(sizeof *t, 64);   // never freed: the replay threads live for the run
     if (!t) rt_fatal("vk: out of memory (replay thread state)");
+    memset(t, 0, sizeof *t);
     t->rs.on = -1;
     dtl_ds = &t->ds, dtl_rs = &t->rs, dtl_upd = &t->upd, dtl_bra = &t->bra, TD = t->td;
 }
