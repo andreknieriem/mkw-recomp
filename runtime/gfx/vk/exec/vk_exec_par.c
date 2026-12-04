@@ -205,14 +205,31 @@ static int settle(Pos *p, const uint64_t *handles, int n) {
     }
 }
 
+// The slots noted since the last tids_reset, by slot id (direct-mapped, tagged with the reset's generation): a slot
+// bound again is not noted again. A submission binds the same few hundred slots thousands of times (the start state's
+// 768 handles, then every BIND_TEX), and precheck went through each one under the texture lock before any chunk was
+// out. Its check is answered once per submission (vk_texture_checked), so a repeat only asked again. Small: the
+// check's time stays in the 2286 real checks a frame (3.14-3.20 ms against 3.16-3.27, b5, 04/12/2026).
+static uint64_t tid_memo[4096];
+static uint32_t tid_gen;
+
+static void tids_reset(void) {
+    P.ntid = P.pre_from = 0;
+    if (!++tid_gen) memset(tid_memo, 0, sizeof tid_memo), tid_gen = 1;
+}
+
 static void tid_note(const uint64_t *h, int n) {
     for (int i = 0; i < n; i++) {
         if (!h[i]) continue;
+        uint32_t id = (uint32_t)(h[i] & 0xfffff);   // the slot id (vk_exec_bind.c tex_info)
+        uint64_t key = (uint64_t)tid_gen << 32 | id, *m = &tid_memo[(id ^ id >> 12) & 4095];
+        if (*m == key) continue;
+        *m = key;
         if (P.ntid == P.ctid) {
             P.ctid = P.ctid ? P.ctid * 2 : 4096;
             if (!(P.tids = realloc(P.tids, sizeof *P.tids * (size_t)P.ctid))) rt_fatal("vk: out of memory (replay chunks)");
         }
-        P.tids[P.ntid++] = (uint32_t)(h[i] & 0xfffff);   // the slot id (vk_exec_bind.c tex_info)
+        P.tids[P.ntid++] = id;
     }
 }
 
@@ -356,7 +373,7 @@ static int head_end(const Pos *at, const VkExec *w, int draws) {
     P.n_head++, P.head_ndraws += (uint64_t)draws, P.head_ns += kern_now_ns() - P.t_walk;
     simtrace("he", P.fence, (uint64_t)draws, 0);   // MKW_SIMTRACE: the serial head ends (prescan and slot check next)
     int nupd, ncond, nq;
-    P.ntid = P.pre_from = 0;
+    tids_reset();
     if (P.precheck)
         for (int s = 0; s < NVN_BIND_STAGES; s++) tid_note(w->tex[s], 128);
     if (!prescan(at, P.handles, P.n, &nupd, &ncond, &nq)) return 0;
@@ -394,7 +411,7 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
     P.plan_ops = 0;
     P.ndimg = P.dimg_over = 0, P.wdimg = P.dc_img = VK_NULL_HANDLE, P.wdlayers = P.dc_left = 0;
     P.wq.n = 0, P.wq.cur = 0;   // as the serial replay's, per submission (vk_exec_record)
-    if (!P.pipe_now) P.ntid = P.pre_from = 0;   // (with it, prescan noted and checked them all)
+    if (!P.pipe_now) tids_reset();   // (with it, prescan noted and checked them all)
     if (P.precheck && !P.pipe_now)
         for (int s = 0; s < NVN_BIND_STAGES; s++) tid_note(ex0->tex[s], 128);
     Pos p = {0, 0, nvn_op_first(handles[0]), {0}};
@@ -898,7 +915,7 @@ int vk_exec_par(VkExec *ex, const uint64_t *handles, int n, int diag) {
     P.head_now = P.pipe_now && P.active && P.head_draws > 0 && !(P.head_ab && rt_ab()), P.head_at = -1;
     if (P.pipe_now && !P.head_now) {
         int nupd, ncond, nq;
-        P.ntid = P.pre_from = 0;
+        tids_reset();
         if (P.precheck)
             for (int s = 0; s < NVN_BIND_STAGES; s++) tid_note(ex->tex[s], 128);
         Pos p0 = {0, 0, nvn_op_first(handles[0]), {0}};
