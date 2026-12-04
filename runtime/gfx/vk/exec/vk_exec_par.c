@@ -169,6 +169,15 @@ static int is_draw(uint32_t op) {
            op == OP_DRAW_MESH;
 }
 
+// The ops after h, asked for ahead of their walk. A chunk thread reads its ops cold (the game wrote them on another
+// core, the walk on the replay thread read them long before): reading each op's header was settle's whole cost and
+// the UBO bind's payload most of vk_exec_bind_state's (U31 profile, 4 players: 0.83 and 0.51 % of all samples). The
+// next op's address is known before the current one is recorded, which takes microseconds for a draw: time enough.
+static inline void ops_prefetch(const op_hdr *h) {
+    const char *c = (const char *)h;
+    __builtin_prefetch(c), __builtin_prefetch(c + 64), __builtin_prefetch(c + 256), __builtin_prefetch(c + 512);
+}
+
 // Moves p to the next op that is not BEGIN, END, JUMP or CALL; 0 past the submission's last op.
 static int settle(Pos *p, const uint64_t *handles, int n) {
     for (;;) {
@@ -397,6 +406,7 @@ static int plan(const VkExec *ex0, const uint64_t *handles, int n, int C) {
         const void *a = nvn_op_payload(h);
         Pos at = p;   // the op itself: a cut before it starts the next chunk there
         p.h = nvn_op_next(h);
+        ops_prefetch(p.h);
         if (P.head_now && head_stop(h, a)) {
             if (!head_end(&at, w, draws)) return 0;
             in_chunk = 0;
@@ -623,6 +633,7 @@ static void chunk_record(int k, int t, int again) {
             seg_wait = n ? n - 1 : 0;
         }
         p.h = nvn_op_next(h);
+        ops_prefetch(p.h);
         if (is_draw(h->op)) vk_exec_sec_draw(ex);   // MKW_SEC_DRAWS (vk_exec_sec.c)
         if (h->op != OP_QUEUE) vk_exec_op(ex, h);   // the walk made the switch (plan): it ends this chunk
     }
