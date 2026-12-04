@@ -183,6 +183,7 @@ static void out_clear(void) { st_bytes -= out.n, out.k = 0, out.n = 0, out.queue
 static uint64_t out_handle(void) {
     uint64_t t0 = kern_now_ns();
     uint8_t *d = nvn_stream_alloc(out.n), *w = d;
+    simtrace("qo1", out.n, 0, 0);   // MKW_SIMTRACE (perf fork): the stream's block taken
     for (int i = 0; i < out.k; i++) {
         const OSpan *s = &out.s[i];
         if (s->p) memcpy(w, s->p, s->n);
@@ -193,7 +194,10 @@ static uint64_t out_handle(void) {
         w += s->n;
     }
     st_out_ns += kern_now_ns() - t0;
-    return nvn_stream_commit(d, out.n);
+    simtrace("qo2", out.n, (uint64_t)out.k, 0);   // copied (its spans)
+    uint64_t h = nvn_stream_commit(d, out.n);
+    simtrace("qo3", 0, 0, 0);   // committed (copy_lock)
+    return h;
 }
 
 static Piece *piece_new(const uint8_t *p, const uint8_t *end) {   // at the submit: its event ops from nvn_sub_evop
@@ -293,6 +297,7 @@ static void close_episode(void) {
         s->decided = 1, s->h = i ? 0 : h;
         if (s->attached) fill(s);
     }
+    simtrace("qe", (uint64_t)nslots, 0, 0);   // MKW_SIMTRACE (perf fork): every slot filled
     nslots = 0, out.n = 0, out.k = 0, out.queue = NULL;
     st_close_ns += kern_now_ns() - t0;
 }
