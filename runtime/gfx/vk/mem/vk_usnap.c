@@ -713,15 +713,19 @@ void vk_usnap_end(uint64_t fence) {
 
 void vk_usnap_join(void) { p2_join(); }
 
-// First region of reg[0..nreg) whose end is above a.
+// First region of reg[0..nreg) whose end is above a. Branchless (the step is a conditional move): the halving search's
+// branch went either way at random, a misprediction at most of its ~12 steps over a race's regions, and the search
+// was 0.62 % of all samples of a 4-player race (first_above, U31); the next probes are fetched while one is compared.
 static int first_in(const Reg *reg, int nreg, uint64_t a) {
-    int lo = 0, hi = nreg;
-    while (lo < hi) {
-        int m = (lo + hi) / 2;
-        if (reg[m].hi <= a) lo = m + 1;
-        else hi = m;
+    if (nreg <= 0) return 0;
+    const Reg *base = reg;
+    for (int n = nreg; n > 1;) {
+        int half = n / 2;
+        __builtin_prefetch(&base[half / 2].hi), __builtin_prefetch(&base[half + half / 2].hi);
+        base = base[half].hi <= a ? base + half : base;
+        n -= half;
     }
-    return lo;
+    return (int)(base - reg) + (base->hi <= a);
 }
 static int first_above(uint64_t a) { return first_in(U.reg, U.nreg, a); }
 
@@ -737,7 +741,13 @@ static void hits_flush(void) {
     if (hits_t) __atomic_fetch_add(&U.hits, hits_t, __ATOMIC_RELAXED), hits_t = 0;
 }
 
+static _Thread_local int last;   // per thread: MKW_REPLAY_PAR
+
 int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out) {
+    return vk_usnap_find_at(addr, n, align, out, &last);
+}
+
+int vk_usnap_find_at(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferInfo *out, int *hint) {
     if (!U.on || !n) return 0;
     if (split_now) {   // the head, on the replay thread: from the first batch until the whole snapshot is there
         if (__atomic_load_n(&P2.state, __ATOMIC_ACQUIRE) != 2) {
@@ -751,10 +761,15 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
         }
         p2_join();
     }
-    // Consecutive bindings mostly fall in the region found last (2.5 % of the replay went to the search, rt-z6).
-    static _Thread_local int last;   // per thread: MKW_REPLAY_PAR
-    int i = last < U.nreg && addr >= U.reg[last].lo && addr < U.reg[last].hi ? last : first_above(addr);
-    last = i;
+    // Consecutive bindings mostly fall in the region found last (2.5 % of the replay went to the search, rt-z6). The
+    // caller's hint (ubo_info: one per stage and uniform slot of its thread) or the region after it, else the search.
+    // The regions are disjoint, so a region holding addr is the one the search finds: a hint from an earlier
+    // submission or another slot is only slower, never wrong.
+    int h = *hint, i;
+    if ((unsigned)h < (unsigned)U.nreg && addr >= U.reg[h].lo && addr < U.reg[h].hi) i = h;
+    else if ((unsigned)h + 1 < (unsigned)U.nreg && addr >= U.reg[h + 1].lo && addr < U.reg[h + 1].hi) i = h + 1;
+    else i = first_above(addr);
+    *hint = i;
     if (i >= U.nreg) return 0;
     const Reg *r = &U.reg[i];
     if (__atomic_load_n(&r->drop_at, __ATOMIC_ACQUIRE) <= vk_exec_op_pos() || addr < r->lo || addr + n > r->hi) return 0;

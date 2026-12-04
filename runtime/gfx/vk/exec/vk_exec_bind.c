@@ -245,7 +245,11 @@ static VkDescriptorBufferInfo ubo_info(VkExec *ex, int st, int slot) {
         return ubo_kind = RUK_C24, c24_info(ex, st);
     } else if (slot >= 3 && slot - 3 < 18) {
         const p_bind_buf *b = &ex->ubo[st][slot - 3];
-        if (b->size && vk_usnap_find(b->addr, b->size < max ? b->size : max, align, &bi)) {   // as of the submit call
+        // A hint per stage and slot: a slot's block moves through one region (the game's linear allocator), while
+        // the thread's single last region flipped between the draw's slots and searched (vk_usnap_find 0.96 % of all
+        // samples of a 4-player race, U31)
+        static _Thread_local int uhint[NVN_BIND_STAGES][18];
+        if (b->size && vk_usnap_find_at(b->addr, b->size < max ? b->size : max, align, &bi, &uhint[st][slot - 3])) {   // as of the submit call
             count_use(VK_MCLS_SCRATCH, VK_MUSE_UBO, bi.range);
             ubo_kind = RUK_UBO;
             return bi;
