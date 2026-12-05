@@ -407,6 +407,7 @@ typedef struct {
     VkPhysicalDevicePresentWaitFeaturesKHR pwait;
     VkPhysicalDeviceMemoryPriorityFeaturesEXT prio;
     VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT pageable;
+    VkPhysicalDeviceMaintenance6FeaturesKHR m6;
 } FeatureChain;
 
 static int create_device(void) {
@@ -519,6 +520,8 @@ static int create_device(void) {
     } else {
         rt_log("vk: no VK_EXT_external_memory_host: a pool whose shadow does not fit cannot be imported");
     }
+    // perf fork: maintenance6 for uncompressed views over every layer of a BC image (vk_astc.c direct store).
+    OPTIONAL_EXT(has_maint6, VK_KHR_MAINTENANCE_6_EXTENSION_NAME, m6, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR);
     if (has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) { g_vk.has_memory_budget = 1; ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME; }
     // Memory priorities (vk_mem_prio.c), unless MKW_VK_MEM_PRIORITY=0: which blocks stay in VRAM when it is full, and
     // with pageable memory (which needs the first) a block's priority can change later.
@@ -634,6 +637,15 @@ static int create_device(void) {
                  "MKW_DEPTH_CLIP_CONTROL=0)");
     if (g_vk.has_present_id && !c->presentid.presentId) g_vk.has_present_id = 0;
     if (g_vk.has_memory_priority && !c->prio.memoryPriority) g_vk.has_memory_priority = 0;
+    if (g_vk.has_maint6 && !c->m6.maintenance6) g_vk.has_maint6 = 0;
+    if (g_vk.has_maint6) {
+        VkPhysicalDeviceMaintenance6PropertiesKHR m6p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_PROPERTIES_KHR};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m6p};
+        vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+        g_vk.has_block_view_layers = m6p.blockTexelViewCompatibleMultipleLayers;
+    }
+    rt_log("vk: maintenance6 %s, block-texel views over layers %s", g_vk.has_maint6 ? "on" : "off",
+           g_vk.has_block_view_layers ? "yes" : "no");
     if (g_vk.has_pageable && (!g_vk.has_memory_priority || !c->pageable.pageableDeviceLocalMemory)) g_vk.has_pageable = 0;
     if (g_vk.has_occupancy && !c->occ.computeOccupancyPriority) g_vk.has_occupancy = 0;
     if (g_vk.has_present_wait && (!c->pwait.presentWait || !g_vk.has_present_id)) g_vk.has_present_wait = 0;

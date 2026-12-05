@@ -94,6 +94,9 @@ typedef struct VkCtx {
     int has_present_wait;                   // VK_KHR_present_wait (gfx_present.c: the display's vblank phase)                      // VK_NV_compute_occupancy_priority (frame generation's compute)
     int has_present_id;                     // VK_KHR_present_id with presentId: Reflex's markers name the presents
     int has_memory_priority;                // VK_EXT_memory_priority on: blocks get a priority (vk_mem_prio.c)
+    int has_maint6;                         // VK_KHR_maintenance6 on
+    int has_block_view_layers;              // maintenance6 blockTexelViewCompatibleMultipleLayers: an uncompressed view
+                                            // of a BC image may span its layers (vk_astc.c direct store)
     int has_pageable;                       // VK_EXT_pageable_device_local_memory on: it can change later
     PFN_vkSetDeviceMemoryPriorityEXT set_memory_priority;   // NULL without pageable memory
     uint32_t low_latency2_spec;             // VK_NV_low_latency2's revision when enabled (Reflex, vk_reflex_frame.c), else 0
@@ -515,8 +518,9 @@ int vk_astc_gpu(void);                  // 1: ASTC images decoded to RGBA8 by th
 int vk_astc_bc7(void);                  // 1: and encoded again as BC7 (MKW_ASTC_BC7, default on): 1 byte a texel, not 4
 // One image region decoded from raw blocks: tight rows of 16-byte blocks at byte src of the source buffer (slices one
 // after the other), w x h texels and slices deep, written at offset of level / layer; lw x lh, that level's size (for
-// the BC7 copy's extent in whole blocks; 0: the region's own).
-typedef struct { VkDeviceSize src; uint32_t w, h, slices, level, layer; VkOffset3D offset; uint32_t lw, lh; } VkAstcRegion;
+// the BC7 copy's extent in whole blocks; 0: the region's own). layers > 1: the slices are that many array layers from
+// layer on (one 2D slice each), not the depth of a 3D image.
+typedef struct { VkDeviceSize src; uint32_t w, h, slices, level, layer; VkOffset3D offset; uint32_t lw, lh, layers; } VkAstcRegion;
 // Records into cb, the open upload batch (between vk_upload_begin and vk_upload_end): src (TRANSFER_SRC, src_size
 // bytes of blocks) goes to a device-local scratch buffer, a dispatch per region decodes it, and the texels are copied
 // into img (VK_IMAGE_LAYOUT_GENERAL). The caller records its usual barriers around an image copy before and after the
@@ -524,6 +528,8 @@ typedef struct { VkDeviceSize src; uint32_t w, h, slices, level, layer; VkOffset
 // 0 when the decoder is unavailable or the scratch buffer cannot be allocated (nothing recorded).
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback);   // bc7: img is BC7
+void vk_astc_store_next(uint32_t w0, uint32_t h0);   // the next vk_astc_record's image has pub.astc_store; its level 0 size
+int vk_astc_store_ok(void);                    // images may be made for that (MKW_ASTC_STORE, default on)
 void vk_astc_bc_readback(VkBuffer buf);        // the next vk_astc_record also copies its BC blocks into buf (host-visible)
 VkDeviceSize vk_astc_bc_readback_take(void);   // the bytes it copied there; clears the request
 uint32_t vk_astc_encoder_id(void);             // the decoder's and encoders' programs and tables as one number (vk_texpre.c)
@@ -587,6 +593,8 @@ typedef struct {
     uint8_t bound;                 // aliases physical-pool memory (physical and virtual pools)
     uint8_t block_views;           // BC image that renders through uncompressed views of its blocks (BLOCK_TEXEL_VIEW_
                                    // COMPATIBLE + EXTENDED_USAGE: only those views may use COLOR_ATTACHMENT)
+    uint8_t astc_store;            // ASTC re-encoded as BC7/BC1, made with STORAGE + block-texel views: the encoder
+                                   // writes its blocks into it (vk_astc.c direct store), no buffer-to-image copy
     uint8_t block_ca_skipped;      // the GFX9 guard (vk_tex_gfx9.c) left this 3D BC volume without that usage: it does
                                    // not crash addrlib, and a draw into it writes nothing (vk_exec_rt.c logs it)
     uint8_t swz[4];               // NVN texture swizzle selectors (nvnTextureBuilderSetSwizzle); a view swizzle replaces them

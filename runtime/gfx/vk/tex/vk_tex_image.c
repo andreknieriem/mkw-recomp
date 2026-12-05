@@ -839,6 +839,34 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
             block_ca_skipped = 1;
         } else if (usage_ok(&bc)) ci = bc, usage = bc.usage, flags = bc.flags, block_views = 1;
     }
+    // perf fork: ASTC re-encoded as BC7 / BC1 gets STORAGE through uncompressed views of its blocks over all its layers
+    // (maintenance6), so the encoder writes into it (vk_astc.c direct store). The buffer-to-image copy it replaces is
+    // recorded by RADV layer by layer, ~1.6 us a layer on the replay thread: texture arrays of thousands of small
+    // layers made 4-10 ms of the race frames they streamed into (s284, 05/12/2026).
+    int astc_store = 0;
+    static int store_maxw = -1;   // MKW_ASTC_STORE_MAXW: only images up to this width (diagnosis)
+    if (store_maxw < 0) { const char *mw = getenv("MKW_ASTC_STORE_MAXW"); store_maxw = mw && *mw ? atoi(mw) : 1 << 30; }
+    // Not sparse (vk_sparse.c): RADV has no standard sparse blocks for a BC7 image with STORAGE (the terrain arrays
+    // went black, astore1).
+    if (!block_views && !ds && samples == 1 && f.astc_bc7 && type == VK_IMAGE_TYPE_2D && (int)w <= store_maxw &&
+        !(d->flags & NVN_TEXTURE_FLAGS_SPARSE) &&
+        vk_astc_store_ok()) {
+        VkImageCreateInfo st = ci;
+        st.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        st.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT |
+                    VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        if (usage_ok(&st)) ci = st, usage = st.usage, flags = st.flags, astc_store = 1;
+    }
+    // ASTC kept as RGBA8 (under 256x256): STORAGE, so the decoder writes into it through an R32_UINT view
+    // (MUTABLE_FORMAT, same texel size). The many-layer arrays of small textures are these.
+    if (!astc_store && !block_views && !ds && samples == 1 && f.astc_bw && !f.astc_bc7 && vk_astc_gpu() &&
+        type == VK_IMAGE_TYPE_2D && (int)w <= store_maxw && !(d->flags & NVN_TEXTURE_FLAGS_SPARSE) &&
+        (f.vk == VK_FORMAT_R8G8B8A8_UNORM || f.vk == VK_FORMAT_R8G8B8A8_SRGB) && vk_astc_store_ok()) {
+        VkImageCreateInfo st = ci;
+        st.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        st.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        if (usage_ok(&st)) ci = st, usage = st.usage, flags = st.flags, astc_store = 1;
+    }
     // Feedback loops (vk.h VkCtx.feedback): every attachable image may be sampled by a draw of a pass that renders it,
     // so it gets the usage now; adding it when a loop shows up would mean recreating the image (that lost the
     // grass tile maps once).
@@ -1023,6 +1051,7 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
     p->mirrored = (uint8_t)tex_mirrored(t);
     p->bound = e->bound_to != NULL;
     p->block_views = (uint8_t)block_views, p->block_ca_skipped = (uint8_t)block_ca_skipped;
+    p->astc_store = (uint8_t)astc_store;
     p->listed = (uint8_t)list, p->twin = listed[1];
     p->fb_usage = (uint8_t)fb_usage;
 

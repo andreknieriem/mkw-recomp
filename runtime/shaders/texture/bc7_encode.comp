@@ -16,13 +16,20 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Texels { uint px[]; };    // RGBA8, R in the low byte
+#ifdef IMAGE_OUT
+// The blocks go straight into the BC7 image through an R32G32B32A32_UINT view of its level, every layer (vk_astc.c
+// direct store): no buffer-to-image copy, which RADV records layer by layer.
+layout(set = 0, binding = 1, rgba32ui) writeonly uniform uimage2DArray blk_img;
+#else
 layout(std430, set = 0, binding = 1) writeonly buffer Blocks { uvec4 blk[]; };
+#endif
 
 layout(push_constant) uniform Params {
     uint in_base;    // first texel of the region (uint index)
     uint out_base;   // first block of the region (uvec4 index)
     uint width, height;
     uint bx, bslice;   // blocks per row, blocks per slice
+    uint oy, ox;       // IMAGE_OUT: the region's first block row and column in the level (out_base: its first layer)
 };
 
 const uint W4[16] = uint[](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
@@ -114,5 +121,9 @@ void main() {
     put(p[0], 1u), put(p[1], 1u);
     put(idx[0], 3u);
     for (uint i = 1u; i < 16u; i++) put(idx[i], 4u);
+#ifdef IMAGE_OUT
+    imageStore(blk_img, ivec3(int(bxi + ox), int(byi + oy), int(out_base + z)), bits_);
+#else
     blk[out_base + z * bslice + byi * bx + bxi] = bits_;
+#endif
 }

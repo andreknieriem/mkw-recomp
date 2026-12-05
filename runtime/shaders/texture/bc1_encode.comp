@@ -8,13 +8,18 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Texels { uint px[]; };    // RGBA8, R in the low byte
+#ifdef IMAGE_OUT
+layout(set = 0, binding = 1, rg32ui) writeonly uniform uimage2DArray blk_img;   // as bc7_encode.comp IMAGE_OUT
+#else
 layout(std430, set = 0, binding = 1) writeonly buffer Blocks { uvec2 blk[]; };
+#endif
 
 layout(push_constant) uniform Params {
     uint in_base;    // first texel of the region (uint index)
     uint out_base;   // first block of the region (uvec2 index)
     uint width, height;
     uint bx, bslice;   // blocks per row, blocks per slice
+    uint oy, ox;       // IMAGE_OUT: the region's first block row and column in the level (out_base: its first layer)
 };
 
 vec3 texel(uint x, uint y, uint z) {   // edge texels repeat past the image (blocks of a small mip)
@@ -111,5 +116,9 @@ void main() {
     uint bits = 0u;
     if (e0 != e1)
         for (uint i = 0u; i < 16u; i++) bits |= idx[i] << (2u * i);
+#ifdef IMAGE_OUT
+    imageStore(blk_img, ivec3(int(bxi + ox), int(byi + oy), int(out_base + z)), uvec4(e0 | (e1 << 16), bits, 0u, 0u));
+#else
     blk[out_base + z * bslice + byi * bx + bxi] = uvec2(e0 | (e1 << 16), bits);
+#endif
 }

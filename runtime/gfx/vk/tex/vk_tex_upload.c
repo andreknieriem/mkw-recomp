@@ -1,3 +1,4 @@
+#include <time.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -49,6 +50,10 @@ void shrink_rgb(int format, const uint8_t *src, uint8_t *dst, size_t n) {
 
 // MKW_ASTC=check: the compute decoder's texels of n regions (gpu: the regions one after the other) against
 // astc_decode_ldr of the same raw blocks (raw: the staging bytes the regions point into).
+static VkDeviceSize region_in_bytes(const VkAstcRegion *r, uint32_t bw, uint32_t bh) {   // as vk_astc.c region_in
+    return (VkDeviceSize)((r->w + bw - 1) / bw) * ((r->h + bh - 1) / bh) * r->slices * 16;
+}
+
 static void astc_check(const Tex *e, const uint8_t *raw, const VkAstcRegion *ar, int n, const uint8_t *gpu) {
     static volatile int32_t n_bad;
     static uint64_t n_tex, n_texels, n_diff_tex;
@@ -399,6 +404,8 @@ static void upload_(Tex *e) {
         barrier(cb, ALL_RW, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         if (agpu) {
             uint64_t a0 = perf_begin(), tq = tt_begin();
+            struct timespec cpu0;
+            if (tq) clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu0);
             VkBuffer wbp = VK_NULL_HANDLE;   // the group's BC blocks, read back for the write-back
             if (wb) {
                 VkDeviceSize gbc = 0;
@@ -407,11 +414,41 @@ static void upload_(Tex *e) {
                            rg[i].imageExtent.depth * (e->f.astc_bc7 == 2 ? 8 : 16);
                 if ((wbp = vk_texpre_wb_part(wb, gbc))) vk_astc_bc_readback(wbp);
             }
-            checked = vk_astc_record(cb, sb, gtotal, ar + g0, (int)(g1 - g0), e->f.astc_bw, e->f.astc_bh,
+            // perf fork: the layers of one level, one after the other in staging, go as one region (its slices): one
+            // dispatch each for the decode and the BC encode and one copy, not one per layer. A texture array of a
+            // race recorded ~400 regions a call, ~2 us each on the replay thread: 4-12 ms in the frames where new
+            // ones stream in (s281, 05/12/2026). Not with MKW_ASTC=check, whose compare walks the regions as made.
+            int na = (int)(g1 - g0);
+            if (!acheck && layers > 1) {
+                VkAstcRegion *q = ar + g0;
+                int m = 0;
+                for (int i = 0; i < na; i++) {
+                    VkAstcRegion *p = m ? &q[m - 1] : NULL;
+                    uint32_t pl = p ? (p->layers ? p->layers : 1) : 0;
+                    if (p && q[i].slices == 1 && p->level == q[i].level && p->w == q[i].w && p->h == q[i].h &&
+                        p->layer + pl == q[i].layer && (pl > 1 || p->slices == 1) &&
+                        p->src + region_in_bytes(p, e->f.astc_bw, e->f.astc_bh) == q[i].src) {
+                        p->layers = pl + 1, p->slices = pl + 1;
+                        continue;
+                    }
+                    q[m++] = q[i];
+                }
+                na = m;
+            }
+            if (e->pub.astc_store) vk_astc_store_next(mip(d->width, drop), one_d ? 1 : mip(d->height, drop));
+            checked = vk_astc_record(cb, sb, gtotal, ar + g0, na, e->f.astc_bw, e->f.astc_bh,
                                      e->f.astc_srgb, e->pub.image, e->pub.aspect, e->f.astc_bc7, rbuf);
             if (wbp) vk_texpre_wb_got(wb, vk_astc_bc_readback_take(), checked);
             perf_end(PERF_ASTC, a0);
             tt_end(TT_ASTC, tq);
+            if (tq) {   // perf fork: the call's CPU time, regions and calls (MKW_TEX_TIMING)
+                struct timespec cpu1;
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu1);
+                __atomic_add_fetch(&tex_tt[TT_ASTC_CPU], (int64_t)(cpu1.tv_sec - cpu0.tv_sec) * 1000000000 +
+                                   (cpu1.tv_nsec - cpu0.tv_nsec), __ATOMIC_RELAXED);
+                __atomic_add_fetch(&tex_tt[TT_ASTC_REG], (int64_t)na, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&tex_tt[TT_ASTC_CALLS], 1, __ATOMIC_RELAXED);
+            }
             if (!checked)
                 log_limited(&n_undecoded, "ASTC texture %#llx (fmt %#x %ux%u) not decoded on the GPU: left as it was",
                             (unsigned long long)e->pub.addr, d->format, d->width, d->height);

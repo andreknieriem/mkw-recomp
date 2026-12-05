@@ -13,7 +13,13 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Blocks { uvec4 blk[]; };
+#ifdef IMAGE_OUT
+// The texels go straight into the RGBA8 image through an R32_UINT view of its level, every layer (vk_astc.c direct
+// store): no buffer-to-image copy, which RADV records layer by layer.
+layout(set = 0, binding = 1, r32ui) writeonly uniform uimage2DArray px_img;
+#else
 layout(std430, set = 0, binding = 1) writeonly buffer Texels { uint px[]; };
+#endif
 // uint 0..11: byte offsets of the weight unquantization rows (QUANT_2..QUANT_32), 12..27: of the colour rows
 // (QUANT_6..QUANT_256 minus one); the bytes follow (vk_astc.c astc_tables).
 layout(std430, set = 0, binding = 2) readonly buffer Tables { uint tab[]; };
@@ -26,6 +32,7 @@ layout(push_constant) uniform Params {
     uint bx;         // blocks per row
     uint bslice;     // blocks per slice
     uint srgb;
+    uint oy, ox;     // IMAGE_OUT: the region's first texel row and column in the level (out_base: its first layer)
 } pc;
 
 uint tab_byte(uint i) { return (tab[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu; }
@@ -427,6 +434,10 @@ void main() {
                 o |= uint((ch16(q0, c) * (64 - wc) + ch16(q1, c) * wc + 32) >> 14) << uint(8 * c);
             }
         }
+#ifdef IMAGE_OUT
+        imageStore(px_img, ivec3(int(uint(gx) + pc.ox), int(uint(gy) + pc.oy), int(pc.out_base + gl_WorkGroupID.z)), uvec4(o));
+#else
         px[pc.out_base + (gl_WorkGroupID.z * pc.height + gy) * pc.width + gx] = o;
+#endif
     }
 }

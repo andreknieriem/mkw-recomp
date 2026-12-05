@@ -314,6 +314,8 @@ void vk_tex_timing_frame(uint64_t frame) {
            (long long)ln[0], lb[0] / 1048576.0, (long long)ln[1], lb[1] / 1048576.0, (long long)ln[2], lb[2] / 1048576.0,
            (long long)ln[3], lb[3] / 1048576.0, (long long)ln[4], lb[4] / 1048576.0, (long long)ln[5], lb[5] / 1048576.0);
     rt_log("vk: tex timing frame %llu: create %.1f ms (alpha %.1f, image %.1f), upload %.1f ms (flush %.1f, staging %.1f, "
-           "deswizzle %.1f, astc %.1f)", (unsigned long long)frame, v[TT_CREATE] / 1e6, v[TT_ALPHA] / 1e6,
-           v[TT_IMAGE] / 1e6, v[TT_UPLOAD] / 1e6, v[TT_FLUSH] / 1e6, v[TT_STAGE] / 1e6, v[TT_DESW] / 1e6, v[TT_ASTC] / 1e6);
+           "deswizzle %.1f, astc %.1f: cpu %.1f, recording %.1f [in %.1f dec %.1f enc %.1f img %.1f], %lld regions in %lld calls, %lld slices, %.2f M texels)", (unsigned long long)frame,
+           v[TT_CREATE] / 1e6, v[TT_ALPHA] / 1e6, v[TT_IMAGE] / 1e6, v[TT_UPLOAD] / 1e6, v[TT_FLUSH] / 1e6,
+           v[TT_STAGE] / 1e6, v[TT_DESW] / 1e6, v[TT_ASTC] / 1e6, v[TT_ASTC_CPU] / 1e6, v[TT_ASTC_REC] / 1e6, v[TT_AX_IN] / 1e6, v[TT_AX_DEC] / 1e6, v[TT_AX_ENC] / 1e6, v[TT_AX_IMG] / 1e6,
+           (long long)v[TT_ASTC_REG], (long long)v[TT_ASTC_CALLS], (long long)v[TT_AX_SLICES], v[TT_AX_TEXELS] / 1e6);
 }

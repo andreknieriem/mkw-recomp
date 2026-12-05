@@ -18,9 +18,13 @@
 #include "astc_decode_spv.h"
 #include "bc1_encode_spv.h"
 #include "bc7_encode_spv.h"
+#include "bc7_encode_img_spv.h"
+#include "bc1_encode_img_spv.h"
+#include "astc_decode_img_spv.h"
 #include "cfg.h"
 #include "host.h"
 #include "tex.h"
+#include "vk_tex_internal.h"
 #include "vk.h"
 #include "platform/platform.h"
 
@@ -91,7 +95,8 @@ enum { TAB_BYTES = 28 * 4, TAB_WUNQ = TAB_BYTES, TAB_CUNQ = TAB_BYTES + 144, TAB
 
 typedef struct {
     uint32_t in_base, out_base, width, height, bw, bh, bx, bslice, srgb;
-} Push;
+    uint32_t oy, ox;   // astc_decode.comp IMAGE_OUT: the region's first texel row and column
+} Push;   // the encoders' IMAGE_OUT variants read bx, bslice as oy, ox
 
 static PlatMutex g_lock = PLAT_MUTEX_INIT;
 static struct {
@@ -103,6 +108,12 @@ static struct {
     VkPipeline pipe;
     VkPipeline enc;               // bc7_encode.comp, same layout (bindings 0 and 1); NULL: no BC7 re-encoding
     VkPipeline enc1;              // bc1_encode.comp, same layout; NULL: no BC1
+    VkDescriptorSetLayout dsl_img;   // direct store: binding 0 the texels, 1 the storage image view of the level
+    VkPipelineLayout layout_img;
+    VkPipeline enc_img, enc1_img;    // bc7/bc1_encode.comp with IMAGE_OUT; NULL: the copy as before
+    VkDescriptorSetLayout dsl_dec_img;   // the decoder's: blocks, the R32_UINT storage view, tables
+    VkPipelineLayout layout_dec_img;
+    VkPipeline dec_img;              // astc_decode.comp with IMAGE_OUT (RGBA8 images); NULL: the copy
     int bc7;                      // vk_astc_bc7's answer on dev; -1 not decided
     PFN_vkCmdPushDescriptorSetKHR push;
     VkBuffer tab;                 // device-local copy of the tables
@@ -305,6 +316,56 @@ static int create_pipeline(VkCtx *c) {
         if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.enc1) != VK_SUCCESS) G.enc1 = VK_NULL_HANDLE;
         vkDestroyShaderModule(c->device, m, NULL);
     }
+    if (c->has_block_view_layers) {   // direct store (vk_astc_store_ok)
+        VkDescriptorSetLayoutBinding bi2[2] = {
+            {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
+            {.binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1,
+             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT}};
+        VkDescriptorSetLayoutCreateInfo d2 = dci;
+        d2.bindingCount = 2, d2.pBindings = bi2;
+        VkPipelineLayoutCreateInfo l2 = li;
+        l2.pSetLayouts = &G.dsl_img;
+        if (vkCreateDescriptorSetLayout(c->device, &d2, NULL, &G.dsl_img) == VK_SUCCESS &&
+            vkCreatePipelineLayout(c->device, &l2, NULL, &G.layout_img) == VK_SUCCESS) {
+            ci.layout = G.layout_img;
+            const uint32_t *code[2] = {bc7_encode_img_spv, bc1_encode_img_spv};
+            size_t size[2] = {sizeof bc7_encode_img_spv, sizeof bc1_encode_img_spv};
+            VkPipeline *out[2] = {&G.enc_img, &G.enc1_img};
+            for (int i = 0; i < 2; i++) {
+                mi.codeSize = size[i], mi.pCode = code[i];
+                if (vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) continue;
+                ci.stage.module = m;
+                if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, out[i]) != VK_SUCCESS)
+                    *out[i] = VK_NULL_HANDLE;
+                vkDestroyShaderModule(c->device, m, NULL);
+            }
+        }
+        VkDescriptorSetLayoutBinding bi3[3] = {
+            {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
+            {.binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = 1,
+             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
+            {.binding = 2, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT}};
+        VkDescriptorSetLayoutCreateInfo d3 = dci;
+        d3.bindingCount = 3, d3.pBindings = bi3;
+        VkPipelineLayoutCreateInfo l3 = li;
+        l3.pSetLayouts = &G.dsl_dec_img;
+        if (vkCreateDescriptorSetLayout(c->device, &d3, NULL, &G.dsl_dec_img) == VK_SUCCESS &&
+            vkCreatePipelineLayout(c->device, &l3, NULL, &G.layout_dec_img) == VK_SUCCESS) {
+            ci.layout = G.layout_dec_img;
+            mi.codeSize = sizeof astc_decode_img_spv, mi.pCode = astc_decode_img_spv;
+            if (vkCreateShaderModule(c->device, &mi, NULL, &m) == VK_SUCCESS) {
+                ci.stage.module = m;
+                if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.dec_img) != VK_SUCCESS)
+                    G.dec_img = VK_NULL_HANDLE;
+                vkDestroyShaderModule(c->device, m, NULL);
+            }
+        }
+        rt_log("vk: ASTC direct store into BC images: %s, into RGBA8 images: %s", G.enc_img ? "ready" : "unavailable",
+               G.dec_img ? "ready" : "unavailable");
+    }
     return 1;
 }
 
@@ -432,6 +493,48 @@ static int fx_tried;
 // upload lock from vk_astc_bc_readback to vk_astc_bc_readback_take.
 static VkBuffer bc_back;
 static VkDeviceSize bc_back_bytes;
+// perf fork, direct store: an image made with pub.astc_store (vk_tex_image.c) gets the BC encoder's blocks through an
+// uncompressed storage view of each level over all its layers, instead of a buffer-to-image copy RADV records layer
+// by layer (~1.6 us a layer on the replay thread). MKW_ASTC_STORE=0: images made as before, the copy as before.
+static _Thread_local int store_next;
+static _Thread_local uint32_t store_w0, store_h0;
+void vk_astc_store_next(uint32_t w0, uint32_t h0) { store_next = 1, store_w0 = w0, store_h0 = h0; }
+int vk_astc_store_ok(void) {
+    static int on = -1;
+    if (on < 0) {
+        VkCtx *c = vk_ctx();
+        const char *e = cfg_get("MKW_ASTC_STORE");
+        on = c && c->has_block_view_layers && !(e && *e && !atoi(e));
+        rt_log("vk: ASTC direct store (MKW_ASTC_STORE): %s", on ? "on" : "off");
+    }
+    return on;
+}
+
+typedef struct { VkImageView v[16]; uint32_t level[16]; int n; } StoreViews;
+static void store_views_free(void *arg) {
+    StoreViews *sv = arg;
+    VkCtx *c = vk_ctx();
+    for (int i = 0; c && i < sv->n; i++) vkDestroyImageView(c->device, sv->v[i], NULL);
+    free(sv);
+}
+
+// The storage view of a level of img over all its layers, made once per call (NULL: could not be made).
+static VkImageView store_view(StoreViews **svp, VkImage img, uint32_t level, VkFormat fmt) {
+    if (!*svp && !(*svp = calloc(1, sizeof **svp))) rt_fatal("vk: out of memory (ASTC store views)");
+    StoreViews *sv = *svp;
+    for (int i = 0; i < sv->n; i++)
+        if (sv->level[i] == level) return sv->v[i];
+    if (sv->n == 16) return VK_NULL_HANDLE;   // NVN has at most 15 levels
+    VkImageViewUsageCreateInfo vu = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = VK_IMAGE_USAGE_STORAGE_BIT};
+    VkImageViewCreateInfo vc = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .pNext = &vu, .image = img,
+                                .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = fmt,
+                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, VK_REMAINING_ARRAY_LAYERS}};
+    VkImageView v = VK_NULL_HANDLE;
+    if (vkCreateImageView(vk_ctx()->device, &vc, NULL, &v) != VK_SUCCESS) v = VK_NULL_HANDLE;
+    sv->level[sv->n] = level, sv->v[sv->n++] = v;
+    return v;
+}
+
 void vk_astc_bc_readback(VkBuffer buf) { bc_back = buf, bc_back_bytes = 0; }
 VkDeviceSize vk_astc_bc_readback_take(void) {
     VkDeviceSize n = bc_back_bytes;
@@ -493,7 +596,9 @@ static VkAstcRegion *split_regions(const VkAstcRegion *rg, int n, uint32_t bw, u
                 VkAstcRegion b = *r;
                 b.slices = 1, b.h = r->h - y < band ? r->h - y : (uint32_t)band;
                 b.src = r->src + s * slice + (VkDeviceSize)(y / bh) * bx * 16;
-                b.offset.y += (int32_t)y, b.offset.z += (int32_t)s;
+                b.offset.y += (int32_t)y;
+                if (r->layers > 1) b.layer += s, b.layers = 1;   // a layer of an array region
+                else b.offset.z += (int32_t)s;
                 rs[m++] = b;
             }
     }
@@ -503,6 +608,7 @@ static VkAstcRegion *split_regions(const VkAstcRegion *rg, int n, uint32_t bw, u
 
 static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg, int n, uint32_t bw, uint32_t bh,
                        int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback, VkBuffer bcback);
+static _Thread_local int store_cur;   // this call's image takes the direct store
 
 int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, const VkAstcRegion *rg, int n, uint32_t bw,
                    uint32_t bh, int srgb, VkImage img, VkImageAspectFlags aspect, int bc7, VkBuffer readback) {
@@ -511,6 +617,7 @@ int vk_astc_record(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size, cons
     VkAstcRegion *split = split_regions(rg, n, bw, bh, &m);
     VkBuffer bb = bc_back;
     bc_back = VK_NULL_HANDLE;
+    store_cur = store_next, store_next = 0;
     int ok = astc_record(cb, src, split ? split : rg, m, bw, bh, srgb, img, aspect, bc7, readback, bb);
     free(split);
     return ok;
@@ -531,6 +638,17 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
     VkPipeline enc = bc7 == 2 ? G.enc1 : bc7 ? G.enc : VK_NULL_HANDLE;
     VkDeviceSize blk = bc7 == 2 ? 8 : 16;
     if (bc7 && !enc) return 0;
+    VkPipeline enc_img = bc7 == 2 ? G.enc1_img : bc7 ? G.enc_img : VK_NULL_HANDLE;
+    int direct = store_cur && !readback && !bcback && aspect == VK_IMAGE_ASPECT_COLOR_BIT && (bc7 ? enc_img != VK_NULL_HANDLE : G.dec_img != VK_NULL_HANDLE);
+    int dec_direct = direct && !bc7;   // RGBA8: the decoder stores; BC: the encoder
+    // A level whose size in blocks is not level 0's halved (a side not a power of two) keeps the copy: the view of its
+    // blocks is sized from level 0's, and the last row or column of blocks went missing (20 pixels, astore3).
+    for (int i = 0; direct && bc7 && i < n; i++) {
+        uint32_t L = rg[i].level, lw = store_w0 >> L ? store_w0 >> L : 1, lh = store_h0 >> L ? store_h0 >> L : 1;
+        uint32_t vw = ((store_w0 + 3) / 4) >> L, vh = ((store_h0 + 3) / 4) >> L;
+        if ((lw + 3) / 4 != (vw ? vw : 1) || (lh + 3) / 4 != (vh ? vh : 1)) direct = 0;
+    }
+    StoreViews *sv = NULL;   // made at the first view
     // chunks of consecutive regions; scratch = the largest chunk's blocks, then its texels
     VkDeviceSize out_total = 0, cap_in = 0, cap_out = 0, cap_bc = 0, ci = 0, co = 0, cb7 = 0;
     for (int i = 0; i < n; i++) {
@@ -546,7 +664,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
     VkDeviceSize al = c->props.limits.minStorageBufferOffsetAlignment;   // the texels bind at cap_in, BC7 at cap_in + cap_out
     if (al < 16) al = 16;   // also the BC7 copy: its buffer offset must be a multiple of the 16-byte block
     cap_in = (cap_in + al - 1) / al * al, cap_out = (cap_out + al - 1) / al * al;
-    if (!bc7) cap_bc = 0;
+    if (!bc7 || direct) cap_bc = 0;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = cap_in + cap_out + cap_bc,
                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -628,6 +746,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
     if (!copies || !bcp) rt_fatal("vk: out of memory (ASTC regions)");
     VkDeviceSize rb_off = 0;
     int chunks = 0;
+    uint64_t rec0 = tex_tt_on ? plat_now_ns() : 0;   // perf fork: the recording loop's wall time (MKW_TEX_TIMING)
     for (int i0 = 0; i0 < n; chunks++) {
         int i1 = i0;
         VkDeviceSize in = 0, out = 0;
@@ -640,9 +759,12 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
                         VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        uint64_t ax = rec0 ? plat_now_ns() : 0, ax1;
         vkCmdCopyBuffer(cb, src, sb, (uint32_t)(i1 - i0), bcp);
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                     VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+#define AX(k) do { if (rec0) { ax1 = plat_now_ns(); __atomic_add_fetch(&tex_tt[k], (int64_t)(ax1 - ax), __ATOMIC_RELAXED); ax = ax1; } } while (0)
+        AX(TT_AX_IN);
         int slot = -1;   // the timestamps bracket this chunk's dispatches: the first waits for the blocks copy
         if (timed) {
             plat_mutex_lock(&t_lock);
@@ -652,26 +774,70 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
         }
         if (slot >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)slot);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        rec_push(G.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.layout, 0, 3, w);
+        if (dec_direct) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.dec_img);
+        else rec_push(G.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.layout, 0, 3, w);
         VkDeviceSize ib = 0, ob = 0;
         for (int i = i0; i < i1; i++) {
             const VkAstcRegion *r = &rg[i];
             uint32_t bx = (r->w + bw - 1) / bw, by = (r->h + bh - 1) / bh;
             Push pc = {.in_base = (uint32_t)(ib / 16), .out_base = (uint32_t)(ob / 4), .width = r->w, .height = r->h,
                        .bw = bw, .bh = bh, .bx = bx, .bslice = bx * by, .srgb = (uint32_t)(srgb != 0)};
-            vkCmdPushConstants(cb, G.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+            if (dec_direct) {   // into the image's level (vk_astc_store_ok)
+                VkImageView v = store_view(&sv, img, r->level, VK_FORMAT_R32_UINT);
+                if (!v) { ib += region_in(r, bw, bh), ob += region_out(r); continue; }   // left undecoded
+                VkDescriptorImageInfo ii = {.imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet dw[3] = {w[0], w[1], w[2]};
+                dw[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, dw[1].pBufferInfo = NULL, dw[1].pImageInfo = &ii;
+                rec_push(G.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.layout_dec_img, 0, 3, dw);
+                pc.out_base = r->layer + (uint32_t)r->offset.z, pc.oy = (uint32_t)r->offset.y, pc.ox = (uint32_t)r->offset.x;
+            }
+            vkCmdPushConstants(cb, dec_direct ? G.layout_dec_img : G.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
             uint32_t bpw = bw * bh <= 64 ? 64 / (bw * bh) : 1;   // blocks per workgroup, as astc_decode.comp main
             vkCmdDispatch(cb, (bx + bpw - 1) / bpw, by, r->slices);
             copies[i - i0] = (VkBufferImageCopy){.bufferOffset = cap_in + ob, .bufferRowLength = r->w,
-                                                 .bufferImageHeight = r->h, .imageSubresource = {aspect, r->level, r->layer, 1},
-                                                 .imageOffset = r->offset, .imageExtent = {r->w, r->h, r->slices}};
+                                                 .bufferImageHeight = r->h,
+                                                 .imageSubresource = {aspect, r->level, r->layer, r->layers > 1 ? r->layers : 1},
+                                                 .imageOffset = r->offset, .imageExtent = {r->w, r->h, r->layers > 1 ? 1 : r->slices}};
             ib += region_in(r, bw, bh), ob += region_out(r);
             n_texels += (uint64_t)r->w * r->h * r->slices;
+            if (rec0) __atomic_add_fetch(&tex_tt[TT_AX_SLICES], (int64_t)r->slices, __ATOMIC_RELAXED),
+                      __atomic_add_fetch(&tex_tt[TT_AX_TEXELS], (int64_t)r->w * r->h * r->slices, __ATOMIC_RELAXED);
         }
         if (slot >= 0)
             vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)slot + 1);
+        if (dec_direct)   // the texels are in the image: what samples or copies it later waits
+            mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        AX(TT_AX_DEC);
         VkDeviceSize chunk_bc = 0;   // this chunk's BC bytes, at cap_in + cap_out
-        if (enc) {   // RGBA8 texels -> BC7 or BC1 blocks, copied instead of the texels
+        if (enc && direct) {   // RGBA8 texels -> BC blocks, stored into the image's levels (vk_astc_store_ok)
+            mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, enc_img);
+            VkDeviceSize ob2 = 0;
+            for (int i = i0; i < i1; i++) {
+                const VkAstcRegion *r = &rg[i];
+                VkImageView v = store_view(&sv, img, r->level, bc7 == 2 ? VK_FORMAT_R32G32_UINT : VK_FORMAT_R32G32B32A32_UINT);
+                if (!v) { ob2 += region_out(r); continue; }   // left undecoded, as a failed scratch
+                VkDescriptorImageInfo ii = {.imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+                VkWriteDescriptorSet dw[2] = {
+                    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
+                     .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &ebi[0]},
+                    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
+                     .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii}};
+                rec_push(G.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, G.layout_img, 0, 2, dw);
+                uint32_t ex = (r->w + 3) / 4, ey = (r->h + 3) / 4;
+                Push pc = {.in_base = (uint32_t)(ob2 / 4), .out_base = r->layer + (uint32_t)r->offset.z, .width = r->w,
+                           .height = r->h, .bw = ex, .bh = ex * ey, .bx = (uint32_t)r->offset.y / 4,
+                           .bslice = (uint32_t)r->offset.x / 4};
+                vkCmdPushConstants(cb, G.layout_img, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+                vkCmdDispatch(cb, (ex + 7) / 8, (ey + 7) / 8, r->slices);
+                ob2 += region_out(r);
+            }
+            // The blocks are in the image: what samples or copies it later (the batch's end, the next chunk) waits
+            mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+        } else if (enc) {   // RGBA8 texels -> BC7 or BC1 blocks, copied instead of the texels
             mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, enc);
@@ -697,9 +863,13 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
             }
             chunk_bc = eb;
         }
-        mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
+        AX(TT_AX_ENC);
+        if (!direct) {
+            mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
+        }
+        AX(TT_AX_IMG);
         if (bcback && chunk_bc) {   // the blocks also go to the write-back buffer (the barrier before the image copy covers it)
             VkBufferCopy bcc = {cap_in + cap_out, bc_back_bytes, chunk_bc};
             vkCmdCopyBuffer(cb, sb, bcback, 1, &bcc);
@@ -716,6 +886,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT,
                     VK_ACCESS_2_HOST_READ_BIT);
     if (whole >= 0) vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, tpool, 2 * (uint32_t)whole + 1);
+    if (rec0) __atomic_add_fetch(&tex_tt[TT_ASTC_REC], (int64_t)(plat_now_ns() - rec0), __ATOMIC_RELAXED);
     if (timed) {
         plat_mutex_lock(&t_lock);
         t_call[id % TA].chunks = (uint32_t)chunks;
@@ -728,6 +899,7 @@ static int astc_record(VkCommandBuffer cb, VkBuffer src, const VkAstcRegion *rg,
     }
     n_dispatch += (uint64_t)n;
     free(copies), free(bcp);
+    if (sv) vk_defer_call(store_views_free, sv);   // the views go once this upload batch is done
     if (!fixed) vk_defer_buffer_in(svma(), sb, sa);
     return 1;
 }
