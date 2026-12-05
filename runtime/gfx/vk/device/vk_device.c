@@ -25,6 +25,56 @@ static PlatMutex g_lock = PLAT_MUTEX_INIT;
 // VMA's vkAllocateMemory, timed: a new VkDeviceMemory costs the calling thread 8-19 ms or more (the kernel clears its
 // pages; vk_headroom.c), and the title's sparse arrays ask for ~1 GB in one frame. A slow one (5 ms or more) is logged
 // with its thread, the first 8 and then every power of two.
+// MKW_TRACE=perf (perf fork): every 10 s, the device memory allocated since by thread, kind (VMA block or dedicated,
+// host pointer import, fd import) and size, the top entries: who makes the ~3.6 GB a second a 4-player race allocated
+// (s274, 05/12/2026: 974 GB in all by its 4th minute), each new VkDeviceMemory cleared by the kernel.
+#define AC_N 32
+static struct { char name[16]; int kind; uint64_t size, n, bytes, ns; } ac[AC_N];
+static int ac_n;
+static uint64_t ac_t0;
+static PlatMutex ac_lock = PLAT_MUTEX_INIT;
+static void alloc_census(const VkMemoryAllocateInfo *info, int64_t dt) {
+    if (!(rt_trace & RT_TRACE_PERF)) return;
+    int kind = 0;   // 0 VMA or plain, 1 host pointer import, 2 fd import
+    for (const VkBaseInStructure *p = info->pNext; p; p = p->pNext)
+        if (p->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) kind = 1;
+        else if (p->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) kind = 2;
+    char name[16] = "";
+#ifndef _WIN32
+    pthread_getname_np(pthread_self(), name, sizeof name);
+#endif
+    uint64_t sz = info->allocationSize, now = plat_now_ns();
+    uint64_t bucket = sz >= (64ull << 20) ? sz : sz >= (1ull << 20) ? (sz + (1ull << 20) - 1) & ~((1ull << 20) - 1) : 0;
+    plat_mutex_lock(&ac_lock);
+    if (!ac_t0) ac_t0 = now;
+    int i = 0;
+    for (; i < ac_n; i++)
+        if (ac[i].kind == kind && ac[i].size == bucket && !strcmp(ac[i].name, name)) break;
+    if (i == ac_n && ac_n < AC_N) {
+        ac_n++;
+        memset(&ac[i], 0, sizeof ac[i]);
+        snprintf(ac[i].name, sizeof ac[i].name, "%s", name);
+        ac[i].kind = kind, ac[i].size = bucket;
+    }
+    if (i < AC_N) ac[i].n++, ac[i].bytes += sz, ac[i].ns += (uint64_t)dt;
+    if (now - ac_t0 >= 10000000000ull && ac_n) {
+        char b[1400];
+        int o = 0;
+        for (int k = 0; k < ac_n && o < (int)sizeof b - 120; k++) {   // the largest by bytes first
+            int m = k;
+            for (int j = k + 1; j < ac_n; j++) if (ac[j].bytes > ac[m].bytes) m = j;
+            typeof(ac[0]) t = ac[k]; ac[k] = ac[m]; ac[m] = t;
+            if (k < 8)
+                o += snprintf(b + o, sizeof b - (size_t)o, "%s %s %s%.0f MiB x%llu = %.0f MiB in %.0f ms", k ? ";" : "",
+                              ac[k].name, ac[k].kind == 1 ? "host-import " : ac[k].kind == 2 ? "fd-import " : "",
+                              ac[k].size / 1048576.0, (unsigned long long)ac[k].n, ac[k].bytes / 1048576.0, ac[k].ns / 1e6);
+        }
+        rt_log("perf: device memory allocated in %.0f s by thread, kind and size:%s", (now - ac_t0) / 1e9, b);
+        ac_n = 0, ac_t0 = now;
+    }
+    plat_mutex_unlock(&ac_lock);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL timed_alloc(VkDevice d, const VkMemoryAllocateInfo *info,
                                                   const VkAllocationCallbacks *cb, VkDeviceMemory *mem) {
     static int64_t n_slow, ns_all, bytes_all;
@@ -40,6 +90,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL timed_alloc(VkDevice d, const VkMemoryAllo
     uint64_t t0 = plat_now_ns();
     VkResult r = vkAllocateMemory(d, info, cb, mem);
     int64_t dt = (int64_t)(plat_now_ns() - t0);
+    alloc_census(info, dt);
     int64_t all = plat_add64(&ns_all, dt), bytes = plat_add64(&bytes_all, (int64_t)info->allocationSize);
     if (dt >= 5000000) {
         int64_t k = plat_inc64(&n_slow);

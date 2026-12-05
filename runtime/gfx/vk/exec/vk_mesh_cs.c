@@ -14,8 +14,14 @@
 #include "platform/platform.h"
 #include "mesh_compact_spv.h"
 
-#define MESH_CHUNK (64ull << 20)
-#define MESH_SPARE 4
+// perf fork: 16 MiB chunks and up to 32 spare (512 MiB at most). With 64 MiB and 4 spare a four-player race made 32 768
+// chunks (each recording thread takes one per submission it records a mesh draw in, ~6 threads x 3 submissions x 2-3
+// frames in flight), every one a vkAllocateMemory of 64 MiB the kernel clears: 8-14 a second, some 7-29 ms, the
+// chunk threads' longest chunks 30-40 ms and the race's worst frames (s274/s275, 05/12/2026). The race asks ~75 MiB a
+// frame in all, so 16 MiB a thread is enough for most; a larger draw still gets a chunk of its own size. Smaller chunks
+// also hold less VRAM while in flight and fit in VMA's 256 MiB blocks instead of memory of their own.
+#define MESH_CHUNK (16ull << 20)
+#define MESH_SPARE 32
 
 typedef struct {
     VkBuffer buf;
