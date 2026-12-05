@@ -553,6 +553,12 @@ int plat_url_scheme(const char *scheme, const char *label, const char *exe, cons
 void *plat_lib_open(const char *name);
 void *plat_lib_sym(void *lib, const char *name);
 
+// ---- power profile: the system's power profile ("performance", "power-saver") held while the process runs, released
+// when it ends (Linux: power-profiles-daemon's HoldProfile, linux_power.c). 1 when held; why gets the daemon and its
+// cookie, or the reason it could not. Windows: 0 (the process opts out of power throttling instead, win32.c).
+int plat_power_hold(const char *profile, const char *reason, const char *app, char *why, size_t n);
+void plat_power_release(void);
+
 // ---- machine load for the performance overlay (perfmon.c's sampling thread; each call can take milliseconds). A number
 // the system does not give is -1.
 typedef struct PlatLoad PlatLoad;

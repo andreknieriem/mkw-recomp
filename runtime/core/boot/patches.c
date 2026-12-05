@@ -618,7 +618,7 @@ static void ui_prompt_place(float *g, int ax, float scale) {
 //   HUD_WIDEN: as wide as the picture on a wider one, no move, children included (a band inside a moved group, or a
 //     container of bands).
 //   HUD_MINIMAP: the race minimap, which game code places: to the right edge, at the same share of the height; the
-//     racers' map icons (MapIcon_00, its own layouts, also placed by code) inside its rect move with it.
+//     racers' and items' map icons (MapIcon_00/01, their own layouts, also placed by code) inside its rect move with it.
 //   HUD_SUBMAP: free roam's round minimap (SubMonitor): to its edge as HUD_EDGE, and the map icons inside its rect
 //     move with it (outside a race too; hud_map_icon).
 // Names, parents, positions and animations: the 1.8.0 layouts (names, numbers and flags only) and MKW_HUD_PROBE logs.
@@ -939,8 +939,11 @@ static int hud_band_child(uint64_t pane) {
 // sub: the rect is SubMonitor's (HUD_SUBMAP).
 static struct { float x0, y0, x1, y1, dx, dy; int valid, sub; } hud_map;
 
-// A racer's map icon: the root content pane (N_All_00, under its layout's RootPane) of a MapIcon_* instance, in a race,
-// inside the minimap's rect (with a margin for the icon) before the move. Its children (N_All_01 ...) follow it.
+// A racer's map icon: the root content pane (N_All_00, under its layout's RootPane) of a MapIcon_* instance, in a race
+// or the standings after its finish (race_scene_course: at the finish the race ends for race_scene_on while the map
+// stays, and the icons fell back to the 16:9 map, #1093), inside the minimap's rect (with a margin for the icon) before
+// the move. Its children (N_All_01 ...) follow it. An item's icon (MapIcon_01: the incoming blue shell) has N_Root_00
+// there, with N_All_00 below it (#1093).
 // (A first version took N_All_01 and required a RootPane with no parent; the icons are parts of another layout, so it
 // never matched, and at 21:9 and 32:9 they stayed behind the moved map: v180p3-candidate-w21/w32.)
 static int hud_in_map(const float *g) {
@@ -978,7 +981,7 @@ static int hud_map_icon(uint64_t pane, const float *g, int layout) {
                    pane_name(parent), g[3], g[7], layout >= 0 ? hud_layouts[layout].name : "?", move);
         return move;
     }
-    if (strncmp(pane_name(pane), "N_All_00", 24)) return 0;
+    if (strncmp(pane_name(pane), "N_All_00", 24) && strncmp(pane_name(pane), "N_Root_00", 24)) return 0;
     if (!parent || strncmp(pane_name(parent), "RootPane", 24)) return 0;
     int in = hud_in_map(g);
     static int n;
@@ -986,9 +989,9 @@ static int hud_map_icon(uint64_t pane, const float *g, int layout) {
         n++;
         uint64_t grand = pane_parent(parent);
         rt_log("hud: icon? at %.1f,%.1f in map %.1f..%.1f,%.1f..%.1f: %d, race %d, root's parent %.24s", g[3], g[7],
-               hud_map.x0, hud_map.x1, hud_map.y0, hud_map.y1, in, race_scene_on(), grand ? pane_name(grand) : "-");
+               hud_map.x0, hud_map.x1, hud_map.y0, hud_map.y1, in, race_scene_course(), grand ? pane_name(grand) : "-");
     }
-    return in && race_scene_on();
+    return in && race_scene_course();
 }
 
 // MKW_HUD_PROBE=1: each distinct pane/parent/grandparent with its global position, once (finding anchors in a run)
@@ -1278,11 +1281,12 @@ static void output_size(const RtGame *g) {
             // while a smaller one cuts what the game draws past it: the last pass at the 3D scene's lines (For3D =
             // lines / 0.65 docked, #512) and the photo mode's 1.5 x Screen supersample (#515 #545 #687, 2880x1620 at
             // 1080) were clipped to the corner, a x1.5 zoom (p515a/p515b, 26/11/2026: the same photo with the output
-            // at 3840x2160 came out right). So the textures hold 1/0.65 of the lines, 8K at most.
+            // at 3840x2160 came out right). So the textures hold 1/0.65 of the lines, up to 4432 lines for a 2880-line docked scene.
             // (0.1.19's leak at this size, #961 #967 #467, was a recording copy never released, 57151073; capped to the
             // game's 3840x2160 meanwhile, which brought the photo mode's crop back at 2160 lines)
             for (int k = 0; k < 2; k++) wh[k] = ((uint32_t)ceil(wh[k] / OUTPUT_SCENE_SCALE) + 1) & ~1u;
-            if (wh[1] > 4320) wh[0] = wh[0] * 4320u / wh[1] & ~1u, wh[1] = 4320;
+            const uint32_t max_height = 4432;  // ceil(2880 / 0.65), rounded up to even
+            if (wh[1] > max_height) wh[0] = wh[0] * max_height / wh[1] & ~1u, wh[1] = max_height;
         }
         output_wh[0] = wh[0], output_wh[1] = wh[1];
         memcpy((void *)(uintptr_t)(g->patch_page + OUTPUT_SIZE), wh, sizeof wh);

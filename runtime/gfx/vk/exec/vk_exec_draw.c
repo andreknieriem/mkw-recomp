@@ -578,6 +578,9 @@ static uint64_t sh_hist[10], sh_frames;
 static int sh_prev_maps;
 static int qo_few;            // same sticky view census for MKW_QUEUE_WAITS=auto
 static int sh_many, sh_few;   // auto: 3+ views seen (sticky), and frames since with 1 to auto_runs-1 runs
+// The players' views logged when their count holds 60 frames in a row: a report's log then says it was split screen
+// (#1094 had no line that told, and the bot could not send it to #600). Frames without the shadow map leave it as is.
+static int views_now, views_for, views_logged = 1;
 static VkExecShadow SH;       // this frame's census so far
 
 static void shadow_init(void) {
@@ -623,6 +626,14 @@ static void shadow_frame(void) {
             if (cand_n == 20 && cand != __atomic_load_n(&exec_views, __ATOMIC_RELAXED)) {
                 rt_log("vk_exec: %d views (distinct shadow maps per frame)", cand);
                 __atomic_store_n(&exec_views, cand, __ATOMIC_RELAXED);
+            }
+        }
+        if (runs > 0) {
+            views_for = runs == views_now ? views_for + 1 : 1, views_now = runs;
+            if (views_for == 60 && runs != views_logged && runs <= 4) {
+                views_logged = runs;
+                if (runs > 1) rt_log("race: split screen with %d player views (shadow-map runs, 60 frames in a row)", runs);
+                else rt_log("race: one player view (shadow-map runs, 60 frames in a row)");
             }
         }
         sh_hist[runs < 9 ? runs : 9]++;

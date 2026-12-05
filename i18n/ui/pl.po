@@ -596,6 +596,18 @@ msgstr ""
 "pojawi się na ekranie. Ma to największe znaczenie przy 20 lub 15 fps oraz z generowaniem klatek. "
 "Wyłącz, jeśli obraz się zacina."
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "Profil zasilania Wydajność"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr ""
+"Podczas gry profil zasilania systemu jest ustawiony na Wydajność, aby procesor utrzymał prędkość, "
+"a po zamknięciu gry wraca do Twojego. Na laptopie zużywa więcej baterii."
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "Generowanie klatek przez"

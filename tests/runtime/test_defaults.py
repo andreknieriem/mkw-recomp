@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
         uint32_t lines = (uint32_t)atoi(argv[2]), aw = (uint32_t)atoi(argv[3]), ah = (uint32_t)atoi(argv[4]);
         return printf("%llu\n", (unsigned long long)vk_default_rt_early_mib(lines, aw, ah, strtoull(argv[5], 0, 10))) < 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "drop"))
+        return printf("%u\n", vk_default_tex_drop(atoi(argv[2]), strtoull(argv[3], 0, 10))) < 0;
     if (argc == 3 && !strcmp(argv[1], "block"))
         return printf("%llu\n", (unsigned long long)vk_default_rt_block_mib(atoi(argv[2]))) < 0;
     if (argc == 5 && !strcmp(argv[1], "poolfit"))
@@ -199,3 +201,12 @@ def test_the_texture_pool_takes_the_blocks_the_budget_still_holds(defaults: Path
 def test_a_16_gb_card_reserves_2_gib_not_half(defaults: Path) -> None:
     _, _, pool = caps(defaults, 1, 16304, 48000)
     assert pool == 8  # 2 GiB; 31 blocks (7 750 MiB) were 92% of the runtime's budget (issue #43)
+
+
+@pytest.mark.parametrize(("name", "discrete", "vram", "ram"), GPUS)
+def test_a_texture_level_goes_only_on_small_discrete_cards(
+    defaults: Path, name: str, discrete: int, vram: int, ram: int
+) -> None:
+    out = subprocess.run([str(defaults), "drop", str(discrete), str(vram)], capture_output=True, text=True, check=True)
+    # the console's textures everywhere but on a dedicated card of 4 GB or less (w1091d: 854 MiB of textures in RAM)
+    assert int(out.stdout) == (1 if discrete and vram < 5120 else 0), name

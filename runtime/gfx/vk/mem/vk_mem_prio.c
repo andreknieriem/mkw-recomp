@@ -239,19 +239,22 @@ void vk_mem_prio_counts(uint64_t *rounds, uint64_t *calls) {
 }
 
 // A discrete GPU's reserve has no cap unless MKW_VK_RT_RESERVE sets one: every render target of a GPU-only pool then
-// gets a block of the reserve, and none spills into the shared blocks. Past the part taken at start
+// gets a block of the reserve, and none spills into the shared blocks. Unless MKW_VK_RT_RESERVE sets its size
 // (vk_rt_reserve_min_blocks) its blocks are made as targets ask (vk_tex_image.c rt_pool). An integrated GPU makes its
 // whole reserve at its first target and has no cap past it (VMA's maxBlockCount 0), as before.
 size_t vk_rt_reserve_max_blocks(int discrete, int set_by_user, int blocks) {
     return discrete && set_by_user && blocks > 0 ? (size_t)blocks : 0;
 }
 
-// The blocks taken first, before the textures fill the card. A discrete GPU takes them at start, before the texture
-// pool's blocks: the part its resolution's targets need (early_blocks, vk_default_rt_early_mib; 0: none, all made as
-// targets ask), or the whole size MKW_VK_RT_RESERVE sets (players with 4 GB were told 512 in #481; taken only at the
-// first target it found no room there and was never made, 01/12/2026). An integrated GPU takes its whole reserve at
-// its first target, as before.
-size_t vk_rt_reserve_min_blocks(int discrete, int set_by_user, int blocks, int early_blocks) {
-    if (!discrete || set_by_user) return blocks > 0 ? (size_t)blocks : 0;
-    return early_blocks > 0 ? (size_t)early_blocks : 0;
+// The blocks taken first. A discrete GPU makes its reserve's blocks as targets ask: the part its resolution's targets
+// need (vk_default_rt_early_mib) is left free at start by the texture pool (vk_tex_image.c tex_pool_main), not taken
+// by the reserve. Taken at start, that part sat idle while the terrain's tile slots filled a 4 GB card: a GTX 1050 Ti
+// at the console's 1440 lines held 640 MiB there, its slots stopped at 6633 and the race's ground drew black
+// (build/cap/race 0.219 against the replay without a reserve, 12265 slots); made as targets ask, 10729 slots and 0.030
+// (rp-dmain, rp-dfix, 05/12/2026), as with the 224 MiB taken at start before 2c256eb5. Only MKW_VK_RT_RESERVE takes a discrete GPU's blocks at start, the whole size it sets (players
+// with 4 GB were told 512 in #481; taken only at the first target it found no room there, 01/12/2026). An integrated
+// GPU takes its whole reserve at its first target, as before.
+size_t vk_rt_reserve_min_blocks(int discrete, int set_by_user, int blocks) {
+    if (discrete && !set_by_user) return 0;
+    return blocks > 0 ? (size_t)blocks : 0;
 }

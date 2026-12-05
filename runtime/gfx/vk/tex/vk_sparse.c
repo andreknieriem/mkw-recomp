@@ -45,6 +45,7 @@ typedef struct SlotBlock {
     VmaAllocation alloc;
     VkDeviceMemory mem;
     VkDeviceSize base;            // offset of the block in mem
+    VkDeviceMemory held;          // the texture pool block it is in, held at the used priority (alloc_in_free_space)
     VkDeviceSize slot_size;       // bytes of each of its slots
     uint32_t type_bits;           // memory types of the images it serves
     uint32_t used;
@@ -262,6 +263,35 @@ static VkResult alloc_local_or_any(VkCtx *c, const VkMemoryRequirements *req, Vm
     return r;
 }
 
+// A block of slots in free space VMA already holds, its own device-local blocks first and then the texture pool's
+// (MKW_SPARSE_FREE=0: neither), before alloc_local_or_any makes a new block: neither moves the heap's budget. On a 4 GB
+// GTX 1050 Ti at the console's 1440 lines the slots failed 32 768 times from the title on with 7401 live, while the
+// texture pool's 2048 MiB held 1760 empty (w1091c, 05/12/2026): the budget was spent and the room was the pool's. VMA's
+// custom-pool path does not check memory types, so the pool's type is checked against req here. *held: the texture
+// pool block it went into, kept at the used priority (vk_mem_prio_hold) for as long as the block lives.
+static int sparse_free_on(void) {
+    static int v = -1;
+    if (v < 0) v = !(cfg_get("MKW_SPARSE_FREE") && !strcmp(cfg_get("MKW_SPARSE_FREE"), "0"));
+    return v;
+}
+static int64_t n_free_vma, n_free_pool;   // sp_lock: blocks made in free space (the vram log's sparse line)
+static VkResult alloc_in_free_space(VkCtx *c, const VkMemoryRequirements *req, VmaAllocation *a,
+                                    VmaAllocationInfo *info, VkDeviceMemory *held) {
+    *held = VK_NULL_HANDLE;
+    if (!sparse_free_on() || !req->memoryTypeBits) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    VmaAllocationCreateInfo aci = {.flags = VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT,
+                                   .requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT};
+    if (vmaAllocateMemory(c->vma, req, &aci, a, info) == VK_SUCCESS) return n_free_vma++, VK_SUCCESS;
+    uint32_t type = 0;
+    VmaPool tp = vk_tex_pool_handle(&type);
+    if (!tp || !(req->memoryTypeBits >> type & 1)) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    VmaAllocationCreateInfo pa = {.flags = VMA_ALLOCATION_CREATE_NEVER_ALLOCATE_BIT, .pool = tp};
+    if (vmaAllocateMemory(c->vma, req, &pa, a, info) != VK_SUCCESS) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!n_free_pool++) rt_log("vk: sparse: tile blocks in the texture pool's free space (MKW_SPARSE_FREE=0: not)");
+    vk_mem_prio_hold(*held = info->deviceMemory, 1);
+    return VK_SUCCESS;
+}
+
 // After a fill of slot memory, before anything reads or binds it (the queue order puts the upload batch first).
 static const VkMemoryBarrier2 fill_mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                                          .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
@@ -299,7 +329,8 @@ static SlotBlock *new_block(VkCtx *c, uint32_t type_bits, VkDeviceSize slot_size
         req.alignment = slot_size;
     }
     VmaAllocationInfo info;
-    VkResult r = alloc_local_or_any(c, &req, &b->alloc, &info);
+    VkResult r = alloc_in_free_space(c, &req, &b->alloc, &info, &b->held);
+    if (r != VK_SUCCESS) r = alloc_local_or_any(c, &req, &b->alloc, &info);
     // The types meet only in VRAM (GTX 1050 Ti: buffer 0x781, image 0x82, both 0x80): with VRAM full the block failed
     // and the tile stayed zero (w63, 14 slot failures; --probe-vkmem with heap 0 capped, 29/11/2026). MKW_SPARSE_SYSMEM=1
     // takes the path of #215 above then: no buffer, the image's types, system memory included. Off by default: the GPU
@@ -332,6 +363,7 @@ static SlotBlock *new_block(VkCtx *c, uint32_t type_bits, VkDeviceSize slot_size
         }
     }
     if (r != VK_SUCCESS || (b->buf && vmaBindBufferMemory(c->vma, b->alloc, b->buf) != VK_SUCCESS)) {
+        if (b->held) vk_mem_prio_hold(b->held, 0);
         if (b->alloc) vmaFreeMemory(c->vma, b->alloc);
         if (b->buf) vkDestroyBuffer(c->device, b->buf, NULL);
         free(b);
@@ -400,8 +432,9 @@ static Slot *slot_get(VkCtx *c, const SparseImg *s, uint64_t pa, uint32_t sub, L
     }
     if (!b && !(b = new_block(c, s->type_bits, s->slot_size))) {
         if (++n_failed <= 8 || !(n_failed & (n_failed - 1)))
-            rt_log("vk: sparse: no memory for a tile slot (%lld failed, %lld slots live)", (long long)n_failed,
-                   (long long)n_slots);
+            rt_log("vk: sparse: no memory for a tile slot (%lld failed, %lld slots live; blocks made in free space: "
+                   "VMA's %lld, the texture pool's %lld)", (long long)n_failed, (long long)n_slots, (long long)n_free_vma,
+                   (long long)n_free_pool);
         return NULL;
     }
     if (!lane_ok) {
@@ -1143,6 +1176,7 @@ void vk_sparse_shutdown(void) {
         SlotBlock *b = blocks;
         blocks = b->next;
         if (b->buf) vkDestroyBuffer(c->device, b->buf, NULL);
+        if (b->held) vk_mem_prio_hold(b->held, 0);
         if (b->alloc) vmaFreeMemory(c->vma, b->alloc);
         free(b);
     }
@@ -1155,6 +1189,7 @@ void vk_sparse_shutdown(void) {
     order_val = bind_val = sparse_va = 0;
     binary_pending = 0;
     n_slots = n_failed = n_binds = n_images = n_blocks = n_over = n_written = n_tail_writes = n_host_blocks = 0;
+    n_free_vma = n_free_pool = 0;
     ns_fails = 0;
     memset(lanes, 0, sizeof lanes);
     lane_at = 0;

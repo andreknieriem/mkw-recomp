@@ -537,6 +537,16 @@ msgid ""
 "Matters most at 20 or 15 fps and with Frame generation. Turn it off if the picture stutters."
 msgstr "在电脑允许的范围内尽量晚地开始每一帧，让你按下的操作更快地显示到屏幕上。在 20 或 15 fps 时，以及开启帧生成时，效果最明显。画面卡顿时请关闭此项。"
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "性能电源模式"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr "游戏运行时，系统电源模式设为性能，让处理器保持速度；关闭游戏后恢复为你的设置。在笔记本电脑上更耗电。"
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "帧生成方式"

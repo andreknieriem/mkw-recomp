@@ -586,6 +586,18 @@ msgstr ""
 "يبدأ كل إطار في أبعد وقت يسمح به جهازك، فيصل ما تضغطه إلى الشاشة أسرع. الأهم عند 20 أو 15 fps ومع "
 "توليد الإطارات. أوقفه إذا تقطعت الصورة."
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "وضع طاقة الأداء"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr ""
+"أثناء تشغيل اللعبة يُضبط وضع الطاقة في نظامك على الأداء ليحافظ المعالج على سرعته، ويعود إلى وضعك "
+"عند إغلاق اللعبة. يستهلك بطارية أكثر في الحاسوب المحمول."
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "توليد الإطارات بواسطة"

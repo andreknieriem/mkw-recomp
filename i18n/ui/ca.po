@@ -597,6 +597,18 @@ msgstr ""
 "pantalla. Importa sobretot a 20 o 15 fps i amb Generació de fotogrames. Desactiva-la si la imatge "
 "fa salts."
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "Perfil d'energia de rendiment"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr ""
+"Mentre el joc s'executa, el perfil d'energia del sistema passa a Rendiment perquè el processador "
+"mantingui la velocitat, i torna al vostre quan es tanca el joc. Gasta més bateria en un portàtil."
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "Generació de fotogrames amb"

@@ -590,6 +590,18 @@ msgstr ""
 "जल्दी पहुँचे। 20 या 15 fps और फ़्रेम जनरेशन के साथ सबसे ज़्यादा मायने रखता है। तस्वीर अटके तो इसे "
 "बंद करें।"
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "परफ़ॉर्मेंस पावर प्रोफ़ाइल"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr ""
+"गेम चलते समय आपके सिस्टम की पावर प्रोफ़ाइल परफ़ॉर्मेंस पर रहती है ताकि प्रोसेसर अपनी गति बनाए "
+"रखे, और गेम बंद होने पर आपकी प्रोफ़ाइल वापस आ जाती है। लैपटॉप पर बैटरी जल्दी कम होती है।"
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "फ़्रेम जनरेशन किससे"

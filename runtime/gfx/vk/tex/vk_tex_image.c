@@ -40,6 +40,38 @@ static uint32_t tex_drop(VkImageType type, uint32_t w, uint32_t h, uint32_t leve
     return drop;
 }
 
+// MKW_TEX_DROP=auto|0|1|2 (default auto: 1 on a discrete GPU of 4 GB or less, vk_default_tex_drop; 0 elsewhere, the
+// console's textures): ASTC textures re-encoded on the GPU (BC1/BC7) of 1024 to 4095 texels a side lose that many top
+// levels at creation, a quarter of the memory each. MKW_TEX_QUALITY=half|quarter (the menu's Texture quality) drops
+// 1 or 2 from every re-encoded one (256 texels and up), the larger of the two wins. Only these: their storage is
+// game data uploaded from the CPU and nothing renders into an ASTC texture, so the dropped levels are never written
+// (vk_exec_rt.c and vk_exec_xfer.c skip such writes and log them). The 4096+ ones stay whole: copy sources of the
+// sparse arrays, whose levels must line up (vk_exec_xfer.c).
+static uint32_t tex_quality_drop(const TexVkFormat *f, uint32_t w, uint32_t h, uint32_t levels) {
+    static int auto_drop = -1, menu_drop = -1;
+    if (auto_drop < 0) {
+        const char *e = cfg_get("MKW_TEX_DROP");
+        VkCtx *c = vk_ctx();
+        uint64_t vram = 0;
+        for (uint32_t i = 0; c && i < c->mem_props.memoryHeapCount; i++)
+            if (c->mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT && c->mem_props.memoryHeaps[i].size > vram)
+                vram = c->mem_props.memoryHeaps[i].size;
+        int discrete = c && c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        int a = e && *e && strcmp(e, "auto") ? atoi(e) : (int)vk_default_tex_drop(discrete, vram >> 20);
+        const char *q = cfg_value("MKW_TEX_QUALITY");
+        menu_drop = !strcmp(q, "quarter") ? 2 : !strcmp(q, "half") ? 1 : 0;
+        auto_drop = a < 0 ? 0 : a > 2 ? 2 : a;
+        rt_log("vk: ASTC textures re-encoded: %d top level(s) dropped from 1024-4095 texels (MKW_TEX_DROP=%s, %llu MiB "
+               "of VRAM, %s), %d from 256 up (MKW_TEX_QUALITY=%s)", auto_drop, e && *e ? e : "auto",
+               (unsigned long long)(vram >> 20), discrete ? "discrete" : "not discrete", menu_drop, q);
+    }
+    uint32_t side = w > h ? w : h, drop = side >= 1024 && side < 4096 ? (uint32_t)auto_drop : 0;
+    if (!f->astc_bc7 || side >= 4096) return 0;
+    if ((uint32_t)menu_drop > drop) drop = (uint32_t)menu_drop;
+    while (drop && (drop + 1 > levels || ((w < h ? w : h) >> drop) < 32)) drop--;   // a level of 32 texels or more stays
+    return drop;
+}
+
 static VkFormatFeatureFlags features_of(VkFormat f) {
     VkFormatProperties p;
     vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, f, &p);
@@ -388,6 +420,7 @@ static VmaPool tex_pool;              // set once its blocks exist (tex_pool_mai
 static uint32_t tex_pool_type;
 static PlatThread *tex_pool_thread;
 static void rt_reserve_start(VkCtx *c);   // below vma_image's reserve
+static uint64_t rt_room(void);            // MiB the texture pool leaves free for the reserve
 static void rt_reserve_stop(void);
 
 static void tex_pool_main(void *arg) {
@@ -414,7 +447,9 @@ static void tex_pool_main(void *arg) {
         const VmaBudget *hb = &vb[c->mem_props.memoryTypes[type].heapIndex];
         VmaPoolCreateInfo pi = {.memoryTypeIndex = type, .blockSize = TEX_POOL_BLOCK,
                                 .priority = 0.5f};   // vk_mem_prio.c: 0.2 once none of a block's textures is used
-        for (made = (int)vk_tex_pool_fit_blocks((uint32_t)blocks, hb->budget >> 20, hb->usage >> 20); made > 0; made--) {
+        uint64_t room = rt_room();   // set by rt_reserve_start above on a discrete GPU, 0 elsewhere
+        for (made = (int)vk_tex_pool_fit_blocks((uint32_t)blocks, hb->budget >> 20, (hb->usage >> 20) + room); made > 0;
+             made--) {
             pi.minBlockCount = (size_t)made;
             if (vmaCreatePool(c->vma, &pi, &pool) == VK_SUCCESS) break;
             pool = NULL;
@@ -492,17 +527,20 @@ void vk_tex_pool_stop(void) {
 // of a race's targets put out of VRAM took its 1920x1080 passes from 1.5 to 41 ms and the race to 0.47x, while all its
 // textures out of VRAM cost 2.5 ms a frame and all its terrain tile slots 1 ms (p2-12g-rt, -tex, -sparse,
 // 03/12/2026). On a 12 GB card the default (at most 512) already held 1440p's 391-403 MiB; the cap mattered past that.
-// A discrete GPU takes the part its resolution's targets need at start (vk_default_rt_early_mib), on the texture
-// pool's thread before the pool's blocks: a reserve made only as targets ask found a 3.5 GB card full at 1080 lines
-// (0.65x), and one taken at the first target found no room left for 448 MiB (h-sim-allrt-a, 03/12/2026). Its blocks
-// are 64 MiB, which hold the race's 54 MiB shadow map (vk_default_rt_block_mib); an integrated GPU's stay 32.
+// A discrete GPU's texture pool leaves free at start the part its resolution's targets need (vk_default_rt_early_mib):
+// with the pool's blocks taking all the budget, a reserve made as targets ask found a 3.5 GB card full at 1080 lines
+// (0.65x), and one taken at the first target found no room left for 448 MiB (h-sim-allrt-a, 03/12/2026). The reserve
+// does not take that part itself: its blocks grow into it as targets ask, and the terrain's tile slots may use what
+// targets do not (vk_rt_reserve_min_blocks: taken whole, the ground drew black on a 4 GB card). Its blocks are 64 MiB,
+// which hold the race's 54 MiB shadow map (vk_default_rt_block_mib); an integrated GPU's stay 32.
 static uint64_t rt_block = 32ull << 20;     // set with rt_blocks, before any pool (vk_default_rt_block_mib)
 static VmaPool rt_pools[VK_MAX_MEMORY_TYPES];
 static int rt_blocks = -1;                  // rt_lock
 static size_t rt_max_blocks;                // rt_lock: VMA's maxBlockCount of a discrete GPU's reserve (0: no cap)
 static size_t rt_min_blocks;                // rt_lock: VMA's minBlockCount (a discrete GPU's: of its first pool only)
+static uint64_t rt_room_mib;                // set with rt_blocks: what a discrete GPU's texture pool leaves free at start
 
-// The targets' lines and aspect for the part taken at start: MKW_RESOLUTION's lines, original the
+// The targets' lines and aspect for the room left free at start: MKW_RESOLUTION's lines, original the
 // console's 1440 (1.8.0 draws its last passes at the 2560x1440 screen size, patches.c output_size; 346-350 MiB of
 // targets at the title on this PC's 1440-line window, big-base 01/12/2026), and MKW_ASPECT's a:b, or with window the
 // window's shape (16:9 while it is unknown). A replay sizes it from these settings too: set them to the capture's.
@@ -514,6 +552,14 @@ static uint32_t rt_lines(uint32_t *aw, uint32_t *ah) {
     return strcmp(res, "original") ? (uint32_t)cfg_int_in("MKW_RESOLUTION", 0, 4320) : 1440;
 }
 static PlatMutex rt_lock = PLAT_MUTEX_INIT;
+
+static uint64_t rt_room(void) {
+    plat_mutex_lock(&rt_lock);
+    uint64_t mib = rt_room_mib;
+    plat_mutex_unlock(&rt_lock);
+    return mib;
+}
+
 static _Thread_local int tl_rt;             // create_tex_: the image being made is a GPU-only pool's render target
 static _Thread_local int tl_place;          // vma_image: TEX_PLACE_* of the image it just made
 
@@ -538,18 +584,19 @@ static VmaPool rt_pool(VkCtx *c, uint32_t type) {
         uint32_t aw = 0, ah = 0, lines = rt_lines(&aw, &ah);
         uint64_t early = discrete ? vk_default_rt_early_mib(lines, aw, ah, heap_mib) : 0;
         rt_max_blocks = vk_rt_reserve_max_blocks(discrete, e && *e, rt_blocks);
-        rt_min_blocks = vk_rt_reserve_min_blocks(discrete, e && *e, rt_blocks, (int)(early / block_mib));
-        rt_log("vk: render target reserve: %zu blocks of %llu MiB first (%u lines %u:%u), %s (heap budget %llu MiB; "
-               "MKW_VK_RT_RESERVE, default %d blocks)",
-               rt_min_blocks, (unsigned long long)block_mib, lines, aw, ah,
+        rt_min_blocks = vk_rt_reserve_min_blocks(discrete, e && *e, rt_blocks);
+        rt_room_mib = rt_min_blocks ? 0 : early;
+        rt_log("vk: render target reserve: %zu blocks of %llu MiB first, %llu MiB left free for them (%u lines %u:%u), "
+               "%s (heap budget %llu MiB; MKW_VK_RT_RESERVE, default %d blocks)",
+               rt_min_blocks, (unsigned long long)block_mib, (unsigned long long)rt_room_mib, lines, aw, ah,
                !discrete ? "no more" : rt_max_blocks ? "more as targets ask, to the cap" : "more as targets ask, no cap",
                (unsigned long long)heap_mib, rt_blocks);
     }
     VmaPool p = rt_pools[type];
     if (!p && rt_blocks > 0) {
         // A discrete GPU's VRAM is not cut up under MKW_GPU_MEM_LIMIT the way an integrated GPU's capped heap is:
-        // past the part its resolution's targets need, its reserve grows block by block as targets ask instead of
-        // being taken at start. Taken whole, a GTX 1050 Ti's 224 MiB sat mostly idle and its tile slots stopped at
+        // its reserve grows block by block as targets ask, into the room the texture pool left, instead of being
+        // taken at start (vk_rt_reserve_min_blocks). Taken whole, a GTX 1050 Ti's 224 MiB sat mostly idle and its tile slots stopped at
         // 9193 instead of 12265 when the 4 GB filled: the ground of a race replay black (build/cap/race 0.308 against
         // the game's image; 0.094 with MKW_VK_RT_RESERVE=0, fs986 and rt0, 02/12/2026).
         int discrete = c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
@@ -577,7 +624,8 @@ static VmaPool rt_pool(VkCtx *c, uint32_t type) {
 
 // A discrete GPU's reserve at start (tex_pool_main, before the texture pool's blocks), in the memory type of a color
 // target the size of the screen: every image of the game takes the same device-local type on the GPUs seen so far.
-// A target that comes first takes it itself (rt_pool); either way it is there before the textures' blocks.
+// A target that comes first makes it itself (rt_pool). Either way its size and the room the texture pool leaves for
+// it are set before the textures' blocks; its blocks come as targets ask (vk_rt_reserve_min_blocks).
 static void rt_reserve_start(VkCtx *c) {
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {1920, 1080, 1}, .mipLevels = 1,
@@ -741,6 +789,15 @@ static Tex *create_tex_(const tex_t *t, const TexKey *k, int defer_init) {
     uint32_t samples = d->samples > 1 ? (uint32_t)d->samples : 1;
     if (samples > 1) levels = 1;
     uint32_t drop = tex_drop(type, w, h, levels, samples);
+    if (!drop && type == VK_IMAGE_TYPE_2D && samples == 1 && t->mem && !nvn_gpu_only(k->addr) &&
+        !(d->flags & NVN_TEXTURE_FLAGS_SPARSE) && (drop = tex_quality_drop(&f, w, h, levels))) {
+        static volatile int32_t n_qdrop;
+        static volatile int64_t qdrop_texels;   // level 0's texels dropped, for the log
+        __atomic_add_fetch(&qdrop_texels, (int64_t)w * h * layers, __ATOMIC_RELAXED);
+        if (plat_inc32(&n_qdrop) % 256 == 1)
+            rt_log("vk: %d ASTC textures made without their top level(s) (MKW_TEX_DROP, MKW_TEX_QUALITY): %.0f Mtexels "
+                   "of level 0 left out", n_qdrop, qdrop_texels / 1e6);
+    }
     if (drop) w = umax(w >> drop, 1), h = umax(h >> drop, 1), levels -= drop;
     VkFormatFeatureFlags ff = features_of(f.vk);
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;

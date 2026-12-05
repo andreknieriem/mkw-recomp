@@ -599,6 +599,18 @@ msgstr ""
 "sampai ke layar. Paling berguna pada 20 atau 15 fps dan dengan Frame generation. Matikan jika "
 "gambar tersendat."
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "Profil daya Performa"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr ""
+"Selama game berjalan, profil daya sistem diatur ke Performa agar prosesor tetap cepat, lalu "
+"kembali ke profil Anda saat game ditutup. Lebih boros baterai di laptop."
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "Frame generation oleh"

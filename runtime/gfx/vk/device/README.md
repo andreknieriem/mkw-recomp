@@ -6,7 +6,7 @@ submits and fences, present.
 | File | What it is |
 |---|---|
 | `vk.h`, `vk_backend.c` | Internal header and back end: ties memory, textures, submits and present together |
-| `vk_place.c` | Where the frame's threads run, from the replay thread at each present: the replay thread alone on a core (`MKW_REPLAY_CORE`), a hybrid CPU's fast cores (`MKW_FAST_CORES`), or with few of them only the frame's chain there (`MKW_CHAIN_FAST`, #1081), the recording chunks by L3 (`MKW_REPLAY_L3`), the submit and present threads (`MKW_SUBMIT_APART`) |
+| `vk_place.c` | Where the frame's threads run, from the replay thread at each present: the replay thread alone on a core (`MKW_REPLAY_CORE`), a hybrid CPU's fast cores (`MKW_FAST_CORES`), or with few of them only the frame's chain there (`MKW_CHAIN_FAST`, #1081, off by default), the recording chunks by L3 (`MKW_REPLAY_L3`), the submit and present threads (`MKW_SUBMIT_APART`) |
 | `vk_device.c`, `vk_caps.c`, `vk_vma.cpp` | Instance, device, VMA (the only C++), and what the runtime decides from the GPU |
 | `vk_gpu_check.h` | Whether a GPU here can run the game, by `pick_device`'s rules (`vk_gpu_report` in `vk_device.c`), asked by the start screen before the setup and Play: each GPU's Vulkan version, driver and what it lacks (C and C++) |
 | `vk_gpu_check.c` | The GPU and driver the pipeline caches belong to (`vk_gpu_cache_key`, `mkw --gpu-key`): the setup's warm step keys on it, and the start screen warms again when the driver changed |

@@ -67,8 +67,8 @@ static void helpers_place(uint64_t mask) {
         if (h[i]) plat_thread_affinity(h[i], mask);
 }
 
-// MKW_CHAIN_FAST (default 1 on Linux with a hybrid CPU whose fast cores are too few for MKW_FAST_CORES, 2 or more of
-// them, with 4 or more of the middle speed; 0; "ab"): only the frame's chain on the fast cores, the replay thread and
+// MKW_CHAIN_FAST (default 0; 1; "ab"; Linux, a hybrid CPU whose fast cores are too few for MKW_FAST_CORES): only the
+// frame's chain on the fast cores, the replay thread and
 // the threads it waits on or hands to ("vk recorder", "guest main", "vk submit", "vk present", "vk completion"), and
 // the rest of the process on the middle-speed cores, off the slowest ones (plat_cpu_slow: low-power E-cores) when 4
 // or more are left without them. Without it, on a Core Ultra X7 358H (Panther Lake: 4 P-cores, 8 E, 4 LP-E; Arc B390,
@@ -77,6 +77,9 @@ static void helpers_place(uint64_t mask) {
 // race's start) gave 28.3 and 28.1 fps against 24.5-26.6 in 5 runs without it, the game 0.94x against 0.81x of its
 // speed, and ~4.1 cores of CPU against ~5.0; the whole process only off the LP-E cores, 27.2 and 24.9 (noise). That
 // run kept the rest off the LP-E cores too; pinning the chain and keeping the rest off P were not measured apart.
+// Off by default since the same player's in-run A/B (#1081, 03/12/2026, plain and inverted): +0.035x of game speed,
+// noise; their gain came from the power profile ("performance" against "balanced": 28.2 -> 40.7 fps at 60), which
+// plat_power_hold takes now.
 // Threads a chain thread starts later inherit the fast cores, so the process is placed again every CHAIN_REFRESH
 // presents (a walk of /proc/self/task and a call per thread).
 #define CHAIN_REFRESH 300
@@ -157,12 +160,7 @@ void vk_replay_place(void) {
             uint64_t slow = plat_cpu_slow() & all & ~fast;
             crest = all & ~fast & ~slow;
             if (__builtin_popcountll(crest) < 4) crest = all & ~fast;
-#if defined(_WIN32)
-            int def = 0;
-#else
-            int def = __builtin_popcountll(fast) >= 2 && __builtin_popcountll(all & ~fast & ~slow) >= 4;
-#endif
-            cmode = rt_knob("CHAIN_FAST", def ? "1" : "0");
+            cmode = rt_knob("CHAIN_FAST", "0");
             if (cmode && !crest) cmode = 0;
             if (cmode)
                 rt_log("vk: the frame's chain (replay, recorder, guest main, submit, present, completion) on the %d fast "

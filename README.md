@@ -90,7 +90,8 @@ With [RecompLauncher](https://github.com/elripalda/RecompLauncher), use **Easy S
 your Recomp Library and uses the copy there to rebuild after updates. Allow about 30 GB free in that library.
 RecompLauncher handles updates for this installation. The game, its settings and saves stay in that one folder whether
 you use Easy Setup or set it up from the start screen, on Windows and on Linux (where the launcher unpacks the AppImage
-into the library).
+into the library). Saves from 0.1.18 or older, in the `profile` folder beside `recompdata`, are copied there at the
+first start that finds none.
 
 <a href="https://recomplauncher.com/game/mkw-recomp"><img src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" alt="Get it on RecompLauncher" height="56"></a>
 
@@ -117,8 +118,10 @@ Beyond the console, all optional and off (or at the console's value) by default:
 - **Sound**: 5.1 surround.
 - **Controls**: every key and button rebindable, mouse camera, Nintendo, Xbox or PlayStation icons, motion steering,
   vibration, local multiplayer with one controller each. Switch 2 controllers work over Bluetooth and, on Linux, USB
-  (Windows USB: see below). Gyro from a Cemuhook / DSU server (DS4Windows, BetterJoy) is supported. Racing wheels
-  work as a controller (steering and first buttons); for pedals, put a `gamecontrollerdb.txt` in the game folder.
+  (Windows USB: see below). Gyro from a Cemuhook / DSU server (DS4Windows, BetterJoy) is supported. With a racing
+  wheel connected, open **Settings → Controls** in the classic interface. Under **Racing wheel**, choose
+  **Calibrate pedals, paddles and buttons**. A `gamecontrollerdb.txt` in the game folder is optional for custom SDL
+  mappings.
 - **Pause**: F5 pauses and resumes the game at any moment, as the console's HOME button does (picture and music stop
   where they are). While the game uses the network, as in a LAN race, it runs on out of focus and silent instead, as on
   the console.

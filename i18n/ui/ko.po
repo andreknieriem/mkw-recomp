@@ -563,6 +563,16 @@ msgstr ""
 "컴퓨터가 허용하는 만큼 최대한 늦게 각 프레임을 시작해서, 누른 입력이 화면에 더 빨리 나타나게 합니다. 20fps나 15fps일 때, 그리고 프레임 생성과 함께 쓸 때 가장 "
 "효과가 큽니다. 화면이 끊기면 끄는 것이 좋습니다."
 
+msgctxt "UI_MENU_POWER_PROFILE"
+msgid "Performance power profile"
+msgstr "성능 전원 프로필"
+
+msgctxt "UI_MENU_POWER_PROFILE_DESC"
+msgid ""
+"While the game runs, your system's power profile is set to Performance so the processor keeps its "
+"speed, and it goes back to yours when the game closes. Uses more battery on a laptop."
+msgstr "게임이 실행되는 동안 시스템 전원 프로필을 성능으로 설정해 프로세서 속도를 유지하고, 게임을 닫으면 원래대로 돌아갑니다. 노트북에서는 배터리를 더 사용합니다."
+
 msgctxt "UI_MENU_FG_ENGINE"
 msgid "Frame generation by"
 msgstr "프레임 생성 방식"

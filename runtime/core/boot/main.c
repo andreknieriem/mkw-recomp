@@ -40,6 +40,7 @@
 #include "cap.h"
 #include "pack.h"
 #include "cfg.h"
+#include "fs.h"
 #include "gamelib.h"
 #include "hacks.h"
 #include "host.h"
@@ -777,6 +778,17 @@ static void portable_paths(RtConfig *c) {
         snprintf(pp_profile, sizeof pp_profile, "%s/profile", exe);
         plat_file_mkdir_p(pp_profile);
         c->profile = pp_profile;
+    }
+    // RecompLauncher's game folder is <install>/recompdata since 0.1.19 (#830); the saves of 0.1.18 and older stayed in
+    // <install>/profile (#1096): copied over while the new profile has no account (fs_host.c)
+    const char *launcher_data = getenv("RECOMPLAUNCHER_DATA"), *profile_dir = cfg_get("MKW_PROFILE_DIR");
+    char old[PLAT_PATH_MAX * 2];
+    char *sep = launcher_data && *launcher_data && !(profile_dir && *profile_dir) && plat_exe_path(old, sizeof old)
+                    ? plat_last_sep(old)
+                    : NULL;
+    if (sep && (size_t)(sep - old) + sizeof "/profile" <= sizeof old) {
+        strcpy(sep, "/profile");
+        if (strcmp(old, c->profile)) fs_host_migrate_profile(old, c->profile);
     }
 }
 

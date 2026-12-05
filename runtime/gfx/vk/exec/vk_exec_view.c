@@ -331,7 +331,8 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
     if (!nl) nl = img->levels - l0;
     if (l0 + nl > img->levels) nl = img->levels - l0;
     if (storage) nl = 1;
-    // MKW_TEX_QUALITY=half|quarter (Graphics tab; "full" by default): sampled views of
+    // MKW_TEX_QUALITY=half|quarter (Graphics tab; "full" by default; the re-encoded ASTC textures lose those levels at
+    // creation instead, which saves their memory: vk_tex_image.c tex_quality_drop): sampled views of
     // the game's own textures start 1 or 2 levels down. Only images nothing renders into (a render target's mip chain,
     // a bloom's, is read level by level on purpose), a full chain the view did not narrow, and at least 32 texels left
     // on the short side.
@@ -342,7 +343,9 @@ static VkImageView get_view(VkExec *ex, const VkTexImage *img, const view_t *v, 
     }
     if (skip > 0 && !storage && !(hv && v->set_levels) &&
         !(img->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
-        uint32_t s = (uint32_t)skip, side = img->width < img->height ? img->width : img->height;
+        // levels dropped at creation (vk_tex_image.c tex_quality_drop) count as skipped already
+        uint32_t s = (uint32_t)skip > img->drop ? (uint32_t)skip - img->drop : 0;
+        uint32_t side = img->width < img->height ? img->width : img->height;
         while (s && (nl <= s || (side >> s) < 32)) s--;
         l0 += s, nl -= s;
     }

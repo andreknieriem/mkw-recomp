@@ -228,11 +228,15 @@ def regenerate_if_cleaned(state: dict, keys: dict[str, str], work: Path) -> None
         state["done"].pop("generate", None)
 
 
-def redo_exefs_if_missing(state: dict, game: Path) -> None:
-    """Undoes the exefs step when its copy is gone: the step is skipped by its key (source and version), and a folder
-    emptied or moved since made generate stop on "module main not in the layout" (#419), which names no cause."""
+def redo_copies_if_missing(state: dict, game: Path) -> None:
+    """Undoes the exefs and romfs steps when their copy is gone: a step is skipped by its key (source and version), and
+    a folder emptied or moved since made generate stop on "module main not in the layout" (#419), which names no cause;
+    a romfs/ deleted to copy it again was skipped and cleanup failed on a missing font (#1077)."""
     if "exefs" in state["done"] and not (game / "exefs/main").is_file():
         state["done"].pop("exefs")
+    romfs = game / "romfs"
+    if state["done"].get("romfs", "").startswith("copy") and not (romfs.is_dir() and any(romfs.iterdir())):
+        state["done"].pop("romfs")
 
 
 GENERATOR = [
@@ -447,7 +451,7 @@ def main() -> None:
                 if not (game / output).exists():
                     state["done"].pop(step_name, None)
         regenerate_if_cleaned(state, keys, work)
-        redo_exefs_if_missing(state, game)
+        redo_copies_if_missing(state, game)
         # The room the steps to come take: the RomFS copy less what a cut one left, and the game's build the first
         # time (an update writes over its files instead of beside them)
         need = 0

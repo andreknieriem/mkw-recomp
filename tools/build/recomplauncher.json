@@ -33,7 +33,7 @@
       "file": [{ "path": "{data}/mkw.ini" }]
     }
   ],
-  "saves": ["{data}/profile/save", "{data}/profile/players"],
+  "saves": ["{data}/profile"],
   "folders": {
     "game": [{ "path": "{data}/romfs" }],
     "logs": [{ "path": "{data}/logs" }]
@@ -50,7 +50,8 @@
         { "label": "900p", "set": { "resolution": "900" } },
         { "label": "1080p", "set": { "resolution": "1080" } },
         { "label": "1440p", "set": { "resolution": "1440" } },
-        { "label": "2160p", "set": { "resolution": "2160" } }
+        { "label": "2160p", "set": { "resolution": "2160" } },
+        { "label": "2880p (5K)", "set": { "resolution": "2880" } }
       ],
       "defaults": { "resolution": "original" }
     },

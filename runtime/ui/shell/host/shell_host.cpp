@@ -188,8 +188,13 @@ bool BuildFonts(float scale, bool cjk) {
     H.ui->SetFonts(H.fonts);
     H.font_scale = scale;
     // the classic file browser (launcher_browse.h) is ImGui's own widgets: the start screen's classic look, at this size
-    launcher_look_style(ImGui::GetStyle());
-    ImGui::GetStyle().ScaleAllSizes(scale);
+    // from a fresh style each time: ScaleAllSizes truncates every size, so scaling the last bake's style again shrank
+    // the sizes launcher_look_style leaves alone at each resize, until WindowBorderHoverPadding reached 0 and ImGui's
+    // NewFrame aborted (#1099: 4 -> 2 -> 1 -> 0 at 0.67, 0.58, 0.66; exit code 3 on Windows)
+    ImGuiStyle style;
+    launcher_look_style(style);
+    style.ScaleAllSizes(scale);
+    ImGui::GetStyle() = style;
     rt_log("launcher: fonts at %.2f for menu language %s, atlas %d x %d%s", scale, H.font_lang, io.Fonts->TexWidth, io.Fonts->TexHeight,
            merged ? ", with the system's font for its script" : "");
     return true;

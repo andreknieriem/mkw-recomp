@@ -364,6 +364,7 @@ void frame_logic_hz_reread(void);                          // probes: the next f
 // callers keep it and test it with RT_KNOB_ON. The perf line counts the B frames of its window (tools/ab_summary.py
 // compares the windows that are wholly A or wholly B).
 int rt_ab(void);
+void power_hold_start(void);   // power_hold.c, from rt_boot: the "performance" power profile held (MKW_POWER_PROFILE)
 int rt_knob(const char *name, const char *def);
 int rt_spin_less(void);   // kernel.c: MKW_SPIN_LESS (experiment, perf-deck)
 // "players" (4 and up): on or off by the views drawn, from MKW_<name>_PLAYERS ("1,1,0,0": on for 1 and 2 players)
@@ -423,6 +424,7 @@ void race_scene_init(uint64_t patch_page);                 // point the race nod
 int vk_exec_views(void);                                   // vk_exec_draw.c: views (players) the race draws, 0 before any
 const char *framegen_setting(void);                        // game.c: MKW_FRAMEGEN, with players resolved
 int race_scene_on(void);                                   // the game is in a race (game.c: 20 and 15 fps only there)
+int race_scene_course(void);       // a race, or the standings over its course after the finish (patches.c map icons)
 int race_scene_time_trial(void);                           // in time trial (game.c: MKW_LOGIC_HZ back to 60 there)
 // ---- boot (boot.c, main.c)
 typedef struct { const char *exefs, *romfs, *profile; int boot; double seconds; const char *shot, *gpu, *profile_base; } RtConfig;

@@ -674,6 +674,33 @@ static uint64_t fence_ahead(uint64_t fence) {
     return best ? best : fence;   // before the first presents (the boot's loaders), as without it
 }
 
+// MKW_FENCE_LATE (a measurement, default 0; "ab"): the game's wait for the frame it presented last waits for the frame
+// before that instead, once the replay has recorded the asked value (so the copies it makes of the game's memory at
+// record time hold that frame's bytes). totk-pc-recomp's sync_ahead (MIT, nvn_api_core.c) and Savage Wind's
+// GPU_OVERLAP (MIT, exec.c). Why: on the GTX 1050 Ti with the low preset the game's threads wait 21.7 ms a frame for the
+// GPU (w60a). Unsound as it stands: right after the wait the game reads the shadow cascades the GPU wrote in that
+// frame (one copy, pantalla-partida 27/11/2026) and rewrites in place what the frame before still reads: it gives the
+// ceiling of the gain, not a picture to keep.
+static uint64_t fence_late(uint64_t fence) {
+    static int mode = -1;
+    static uint64_t n, moved;
+    if (mode < 0) {
+        mode = rt_knob("FENCE_LATE", "0");
+        if (mode) rt_log("nvn: a wait for the frame presented last waits for the frame before it%s (MKW_FENCE_LATE, a "
+                         "measurement: shadows a frame old)", mode == 2 ? " in the B blocks" : "");
+    }
+    if (!mode || !RT_KNOB_ON(mode)) return fence;
+    uint32_t at = __atomic_load_n(&present_at, __ATOMIC_RELAXED);
+    if (at < 2) return fence;
+    uint64_t last = __atomic_load_n(&present_fence[(at - 1) % 4], __ATOMIC_RELAXED);
+    uint64_t prev = __atomic_load_n(&present_fence[(at - 2) % 4], __ATOMIC_RELAXED);
+    uint64_t r = fence <= last && fence > prev ? prev : fence;
+    if (r != fence) moved++;
+    if (++n % 3000 == 0) rt_log("nvn: MKW_FENCE_LATE: %llu of the last 3000 waits moved to the frame before",
+                                (unsigned long long)moved), moved = 0;
+    return r;
+}
+
 NVN_API(nvnSyncWait) {
     const sync_t *s = arg_p(c, 0);
     uint64_t timeout = arg_x(c, 1);
@@ -700,6 +727,26 @@ NVN_API(nvnSyncWait) {
     }
     int poll = timeout < 1000000ull;
     if (poll) poll_note();
+    uint64_t late = poll || b->fence_done() >= s->fence ? s->fence : fence_late(s->fence);
+    if (late != s->fence && b->fence_done() < late) {
+        int ok;
+        {
+            NVN_BLOCKING();
+            ok = b->fence_wait_issued(s->fence, timeout) && b->fence_wait(late, timeout);
+        }
+        if (ok) b->cpu_synced(late);
+        ret_x(c, ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+        return;
+    }
+    if (late != s->fence) {   // the frame before is done already: only the recording is waited for
+        int ok;
+        {
+            NVN_BLOCKING();
+            ok = b->fence_wait_issued(s->fence, timeout);
+        }
+        ret_x(c, ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+        return;
+    }
     if (b->fence_done() >= s->fence) { b->cpu_synced(s->fence); ret_x(c, NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
     if (poll && poll_wait(s->fence)) { b->cpu_synced(s->fence); ret_x(c, NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED); return; }
     int ok;

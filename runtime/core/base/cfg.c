@@ -53,6 +53,8 @@ static const CfgRow rows[] = {
     S("FPS", "display", "auto", "auto|game|players|mix|mix60|60|30|20|15", LIVE),
     S("LOGIC_HZ", "display", "60", "60|120|144|240", RESTART),
     S("LOW_LATENCY", "display", "1", "0|1", LIVE),
+    // Linux: the "performance" power profile held while the game runs (core/boot/power_hold.c, #1081)
+    S("POWER_PROFILE", "display", "1", "0|1", LIVE),
     S("FRAMEGEN", "display", "off", "off|auto|players|2|3|4|120", LIVE),
     // players: MKW_FPS / MKW_FRAMEGEN by the number of views, one entry each for 1, 2, 3 and 4 players (game.c)
     S("FPS_PLAYERS", "display", "30,30,15,15", NULL, LIVE),
@@ -75,7 +77,7 @@ static const CfgRow rows[] = {
     // psychov; not a menu row
     S("HDR_SYSTEM", "display", "", NULL, LIVE),
     S("DEVICE_PROFILE", "display", "auto", "auto|desktop|deck", RESTART),
-    S("RESOLUTION", "display", "original", "original|540|720|900|1080|1440|2160", RESTART),
+    S("RESOLUTION", "display", "original", "original|540|720|900|1080|1440|2160|2880", RESTART),
     S("ASPECT", "display", "16:9", "16:9|window|21:9|32:9|48:9", RESTART),
     S("HUD_POSITION", "display", "16:9", "16:9|edges", RESTART),   // the race HUD in the middle 16:9 or at the screen edges
     // temporal upscaling in the place of the game's own (vk_temporal.c): the engine is live, the quality sets the
@@ -454,6 +456,7 @@ static const CfgRow rows[] = {
     K("TEXPRE_ASYNC"),
     K("TEXPRE_MAX_MIB"),
     K("TEXPRE_WRITEBACK"),
+    K("TEX_DROP"),
     K("TEX_OVERWRITTEN"),
     K("TEX_PREFETCH"),
     K("TEX_PRESSURE"),

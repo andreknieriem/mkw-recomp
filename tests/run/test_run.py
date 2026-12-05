@@ -255,9 +255,11 @@ def test_mkw_ini_is_not_inherited_unseen(tmp_path: Path) -> None:
     assert launch.ini_inherited(tmp_path / "none" / "mkw", {}) == {}
 
 
-def test_runs_measure_without_frame_generation_and_ab_at_a_fixed_rate(runenv: Path) -> None:
+def test_race_runs_measure_without_frame_generation_at_a_fixed_rate(runenv: Path) -> None:
     plain = launch.make_plan("i1", "race", None, {"MKW_INPUT_SCRIPT": "none"}).env
-    assert plain["MKW_FRAMEGEN"] == "off" and "MKW_FPS" not in plain
+    assert plain["MKW_FRAMEGEN"] == "off" and plain["MKW_FPS"] == "60"
+    live = launch.make_plan("i0", "live", None, {"MKW_INPUT_SCRIPT": "none"}).env
+    assert "MKW_FPS" not in live
     ab = launch.make_plan("i2", "race", None, {"MKW_INPUT_SCRIPT": "none", "MKW_AB": "1", "MKW_FRAMEGEN": "2"}).env
     assert ab["MKW_FPS"] == "60" and ab["MKW_FRAMEGEN"] == "2"
     sim = launch.make_plan("i3", "race", None, {"MKW_INPUT_SCRIPT": "none", "MKW_GPU_SIM": "1.35"}).env

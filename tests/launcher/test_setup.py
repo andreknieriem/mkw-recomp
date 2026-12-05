@@ -1058,16 +1058,24 @@ def test_ssl_context_adds_the_bundled_roots(monkeypatch, tmp_path):
     assert prepare.update.ssl_context().cert_store_stats()["x509_ca"] == len(pems)
 
 
-def test_redo_exefs_if_missing(tmp_path: Path) -> None:
+def test_redo_copies_if_missing(tmp_path: Path) -> None:
     # #419: the exefs step was skipped by its key while game/exefs had no main, and generate stopped on the layout
-    state = {"done": {"exefs": "k", "romfs": "r"}}
-    prepare.redo_exefs_if_missing(state, tmp_path)
-    assert state["done"] == {"romfs": "r"}
+    state = {"done": {"exefs": "k", "romfs": "link /x"}}
+    prepare.redo_copies_if_missing(state, tmp_path)
+    assert state["done"] == {"romfs": "link /x"}
     (tmp_path / "exefs").mkdir()
     (tmp_path / "exefs/main").write_text("x")
     state = {"done": {"exefs": "k"}}
-    prepare.redo_exefs_if_missing(state, tmp_path)
+    prepare.redo_copies_if_missing(state, tmp_path)
     assert state["done"] == {"exefs": "k"}
+    # #1077: a romfs/ copy deleted (or left empty) is copied again instead of skipped
+    state = {"done": {"romfs": "copy 1.9.0 checked"}}
+    prepare.redo_copies_if_missing(state, tmp_path)
+    assert state["done"] == {}
+    (tmp_path / "romfs/Font").mkdir(parents=True)
+    state = {"done": {"romfs": "copy 1.9.0 checked"}}
+    prepare.redo_copies_if_missing(state, tmp_path)
+    assert state["done"] == {"romfs": "copy 1.9.0 checked"}
 
 
 def test_zig_caches_inside_the_game_folder(monkeypatch, tmp_path: Path) -> None:
