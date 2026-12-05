@@ -783,6 +783,10 @@ static void setup(void) {
     // while the rest were by 5.6: the replay's tail after the game's last submit waited for it alone. A/B w60ab (same
     // card, 120 pairs of 1 s blocks): frame -0.89 ms +-0.29, replay -0.96 +-0.20, fence wait unchanged. On by default.
     P.inpass_one = rt_knob("REPLAY_PAR_INPASS_ONE", "1");
+    // perf fork: MKW_REPLAY_PAR_DRAWS=players sizes (e.g. 512,256,128,128) were measured with the cut at twice them (s156,
+    // s231); at once they made twice the chunks and the 4-player replay +0.3-0.7 ms a frame (u34 against u34io0, 05/12/2026).
+    // With players and the switch unset, the cut stays at twice the chunk's draws.
+    if (P.draws_by_players && !cfg_get("MKW_REPLAY_PAR_INPASS_ONE")) P.inpass_one = 0;
     P.precheck = rt_knob("REPLAY_PAR_PRECHECK", "1") != 0;
     // MKW_REPLAY_PAR_PIPE (default 1; "ab"; 0: the walk in full first, as before 16/11/2026): each chunk handed out
     // to the threads, and sent when ready, as soon as the walk is past its end (publish).
